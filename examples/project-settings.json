@@ -1,0 +1,20 @@
+{
+  "_comment": "작업 리포의 .claude/settings.json 에 넣는다. 클라우드 세션이 시작될 때 이 마켓플레이스에서 플러그인을 자동 설치한다. 프로젝트에 필요한 것만 true 로 두면 된다.",
+
+  "extraKnownMarketplaces": {
+    "eungu": {
+      "source": {
+        "source": "github",
+        "repo": "hakhamsolution/claude-marketplace"
+      }
+    }
+  },
+
+  "enabledPlugins": {
+    "seo-suite@eungu": true,
+    "kr-web@eungu": false,
+    "doc-output@eungu": false,
+    "ops-core@eungu": true,
+    "notion-kit@eungu": false
+  }
+}

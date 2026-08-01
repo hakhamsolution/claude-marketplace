@@ -1,0 +1,4 @@
+interface:
+  display_name: "Notion DB Architect"
+  short_description: "Design scalable Notion databases and workspace systems"
+  default_prompt: "Use $notion-db-architect to design or improve a Notion schema, relations, rollups, views, and workspace structure."

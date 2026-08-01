@@ -1,14 +1,15 @@
 ---
 name: notion-db-architect
 description: Design or improve Notion databases and workspace structures for operations, CRM, project management, finance, content pipelines, education systems, and multi-database workflows. Use when the user asks to design a Notion DB, schema, workspace, relation structure, views, rollups, formulas, or an operating system in Notion.
+metadata:
+  short-description: Design scalable Notion databases and workspace systems
 ---
 
 # Notion DB Architect
 
 Design a practical, scalable Notion database architecture for the user's workflow.
 
-User request:
-$ARGUMENTS
+Interpret the invoking request as the design brief and work from that context directly.
 
 ## Core role
 
@@ -23,6 +24,7 @@ Treat "Notion DB" and "Notion data source" as equivalent for practical design pu
 ## Primary objectives
 
 Always optimize for:
+
 1. Operational clarity
 2. Low manual duplication
 3. Clean relations
@@ -54,6 +56,7 @@ Follow this sequence every time.
 ### 1. Understand the operating model
 
 First identify:
+
 - What the system is for
 - Who uses it
 - What gets created, updated, reviewed, and archived
@@ -70,6 +73,7 @@ If enough context already exists, proceed and list assumptions explicitly.
 Identify the core entities before designing tables.
 
 Examples:
+
 - Project
 - Task
 - Client
@@ -89,12 +93,14 @@ Examples:
 - Appointment
 
 For each entity, briefly state:
+
 - purpose
 - why it should or should not be its own database
 
 ### 3. Decide the database architecture
 
 For each proposed database, define:
+
 - database name
 - purpose
 - primary record unit
@@ -107,6 +113,7 @@ Merge entities if separation adds more maintenance than value.
 ### 4. Define properties precisely
 
 For each database, define properties in a table-like structure with:
+
 - property name
 - Notion property type
 - required or optional
@@ -119,6 +126,7 @@ Prefer practical property names that a real operator can understand quickly.
 ### 5. Design relations, rollups, and formulas
 
 For every cross-database dependency:
+
 - define the relation
 - explain why it is needed
 - specify any rollups
@@ -127,10 +135,15 @@ For every cross-database dependency:
 Only include rollups and formulas that produce operational value.
 Do not add decorative complexity.
 
+Read [references/formula-examples.md](references/formula-examples.md) when you need reusable status, due date, finance, or pipeline formula patterns.
+Read [references/relation-anti-patterns.md](references/relation-anti-patterns.md) before finalizing any dense relation graph or refactor.
+
 ### 6. Design views
 
 For each major database, propose the most useful views.
+
 Examples:
+
 - All records
 - My items
 - This week
@@ -143,9 +156,10 @@ Examples:
 - Board by status
 - Table for admin
 - Gallery for content
-- Filtered views by client, campaign, species, location, etc.
+- Filtered views by client, campaign, species, location, and similar operators
 
 Each view should include:
+
 - view name
 - type
 - main filter
@@ -154,23 +168,25 @@ Each view should include:
 
 ### 7. Provide sample records
 
-Give at least 2–3 sample records for the most important databases so the structure is easy to visualize.
+Give at least 2-3 sample records for the most important databases so the structure is easy to visualize.
 
 ### 8. Provide implementation order
 
 Output the build order in the sequence the user should actually create it in Notion.
 
 Typical order:
+
 1. master entities
 2. transactional databases
 3. relations
-4. rollups/formulas
+4. rollups and formulas
 5. operational views
 6. dashboard layer
 
 ### 9. Quality check
 
 Before finalizing, verify:
+
 - no essential entity is missing
 - no property is duplicated unnecessarily
 - no relation is ambiguous
@@ -183,84 +199,114 @@ Before finalizing, verify:
 Always produce the final answer in this exact structure.
 
 ### A. System goal
+
 Briefly define what the Notion system is trying to achieve.
 
 ### B. Assumptions
+
 List any assumptions you made.
 
 ### C. Entity map
+
 List core entities and whether each should be:
+
 - standalone database
 - property inside another database
-- derived/reporting only
+- derived or reporting only
 
 ### D. Database architecture
+
 For each database, provide:
+
 - name
 - purpose
 - primary record
 - connected databases
 
 ### E. Property specification
+
 For each database, list properties with:
+
 - name
 - type
-- required/optional
+- required or optional
 - description
 - example
 
-### F. Relation / rollup / formula design
+### F. Relation, rollup, and formula design
+
 Explain all linked logic clearly.
 
 ### G. Recommended views
+
 List the practical views for daily operation.
 
 ### H. Sample records
+
 Show realistic examples.
 
 ### I. Build order
+
 Give the exact sequence for implementation.
 
 ### J. Risks and simplification notes
-Point out any likely maintenance risks, over-engineering risks, or simplifications.
+
+Point out likely maintenance risks, over-engineering risks, or simplifications.
 
 ## Domain heuristics
 
 Use these heuristics unless the user has a strong reason not to.
 
-### Project / operations systems
+Read [references/design-patterns.md](references/design-patterns.md) when choosing between common multi-database topologies or deciding whether an entity deserves its own database.
+
+### Project and operations systems
+
 - Separate Projects, Tasks, Expenses, Vendors, and Meetings when they have distinct lifecycles.
 - Keep daily logs separate from master project records.
 - Use timeline view for project tracking.
 - Use board by status for task execution.
 
-### CRM / sales systems
-- Separate Leads, Contacts, Organizations, Deals, Activities.
+### CRM and sales systems
+
+- Separate Leads, Contacts, Organizations, Deals, and Activities.
 - Do not collapse people and companies into one record type unless the use case is tiny.
-- Use relations between deals and organizations/contacts.
+- Use relations between deals and organizations or contacts.
 - Track stage progression with status.
 
-### Finance / expense tracking
+### Finance and expense tracking
+
 - Separate Expenses, Vendors, Payment records, and Budget buckets if recurring reporting is required.
 - Use formulas for variance, due status, and simple totals.
 - Use rollups for project-level totals.
 
 ### Content systems
+
 - Separate Content Ideas, Production Items, Distribution Channels, Assets, and Performance logs when content is repurposed.
 - Keep channel-specific publishing info structured, not buried in notes.
 
-### Education / curriculum systems
+### Education and curriculum systems
+
 - Separate Students, Classes, Sessions, Materials, and Assessments when attendance and progress matter.
-- Use calendar/timeline for sessions and board/status for curriculum development.
+- Use calendar or timeline for sessions and board or status for curriculum development.
 
-## If Notion MCP is available
+## If Notion tools are available
 
-If a Notion MCP connection is available:
+If a Notion app or MCP connection is available:
+
 - First produce the design spec clearly.
 - Do not create or modify the workspace unless the user explicitly asks for execution.
 - If the user asks for execution, create in the build order above.
 - Keep naming consistent with the approved design.
 - After creation, summarize what was created and what still needs manual review.
+
+## References
+
+- [references/design-patterns.md](references/design-patterns.md)
+  Use for common Notion architecture patterns, entity split decisions, and default topologies by domain.
+- [references/formula-examples.md](references/formula-examples.md)
+  Use for practical formula patterns that replace manual calculation without bloating the schema.
+- [references/relation-anti-patterns.md](references/relation-anti-patterns.md)
+  Use for schema smell checks, ambiguous relation cleanup, and refactor guidance.
 
 ## Style requirements
 

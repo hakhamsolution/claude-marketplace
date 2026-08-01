@@ -34,6 +34,12 @@
       "source": "./plugins/notion-kit",
       "description": "Notion 데이터베이스 설계·감사 에이전트",
       "version": "1.0.0"
+    },
+    {
+      "name": "biz-ops",
+      "source": "./plugins/biz-ops",
+      "description": "1인사업자·소상공인 법무·세무·재무 통합 운영 (디스패처 + 6개 전문 스킬)",
+      "version": "1.0.0"
     }
   ]
 }

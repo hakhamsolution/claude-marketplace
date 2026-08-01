@@ -1,0 +1,6 @@
+{
+  "name": "biz-ops",
+  "description": "1인사업자·소상공인 법무·세무·재무 통합 운영. biz-ai-secretary 가 나머지 6개를 디스패치한다",
+  "version": "1.0.0",
+  "author": { "name": "eungu" }
+}

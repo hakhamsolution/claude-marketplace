@@ -1,6 +1,9 @@
 {
   "name": "eungu",
-  "owner": { "name": "eungu" },
+  "description": "로컬 터미널·Cowork·Claude Code 클라우드 세션에서 같은 스킬을 쓰기 위한 개인 플러그인 모음. SEO 스위트, 한국 웹 실무, PDF 산출, 장기 작업 가드.",
+  "owner": {
+    "name": "eungu"
+  },
   "plugins": [
     {
       "name": "seo-suite",

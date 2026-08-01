@@ -1,0 +1,7 @@
+{
+  "id": "202",
+  "title": "OpenClaw 원격 작업 background 미사용 경고",
+  "pattern": "ssh\\s+root@5\\.182\\.17\\.93\\s+\"(?!.*nohup)(?!.*screen)",
+  "reason": "OpenClaw 원격 작업을 nohup/screen 없이 실행하면 SSH 연결 종료 시 프로세스가 함께 종료된다.",
+  "additionalContext": "원격 서버에서 장기 작업은 반드시 nohup 또는 screen -S 패턴을 사용하라. ~/.claude/skills/long-task/SKILL.md의 'OpenClaw 원격 작업 시 패턴' 참조."
+}

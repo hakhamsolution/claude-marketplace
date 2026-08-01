@@ -1,0 +1,7 @@
+{
+  "id": "004",
+  "title": "로그 없는 background 실행 차단",
+  "pattern": "nohup\\s+(?!bash\\s+-c\\s+[\"'].*>\\s*/tmp/cc_jobs/).*&\\s*$",
+  "reason": "로그 파일 없는 background 실행은 디버깅 불가 상태를 만든다. /tmp/cc_jobs/ 표준 패턴을 따라야 한다.",
+  "additionalContext": "nohup 사용 시 반드시 > /tmp/cc_jobs/<job>.log 2>&1 리다이렉션과 PID 파일, .done 마커를 포함해야 한다. ~/.claude/skills/long-task/SKILL.md 참조."
+}

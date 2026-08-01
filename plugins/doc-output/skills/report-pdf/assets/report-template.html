@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>{{TITLE}}</title>
+<style>
+/* ============================================================
+   고정 리포트 디자인 — 이 파일을 수정하지 않는 한 출력은 항상 동일
+   ============================================================ */
+:root {
+  --ink: #1a2332;          /* 본문 */
+  --accent: #16325c;       /* 네이비 포인트 */
+  --accent-light: #e8eef7;
+  --muted: #5b6675;
+  --line: #d8dee8;
+  --danger: #b42318;
+  --warn: #b54708;
+  --ok: #067647;
+  --bg-soft: #f6f8fb;
+}
+* { box-sizing: border-box; }
+@page { size: A4; margin: 20mm 16mm 22mm 16mm; }
+html, body { margin: 0; padding: 0; }
+body {
+  font-family: "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", -apple-system, sans-serif;
+  color: var(--ink);
+  font-size: 10.2pt;
+  line-height: 1.65;
+  word-break: keep-all;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+
+/* ---------- 표지 ---------- */
+.cover {
+  page-break-after: always;
+  display: flex; flex-direction: column;
+  height: 235mm; /* A4 내부 높이보다 확실히 작게 */
+}
+main.content { page-break-before: always; }
+.cover .band {
+  background: var(--accent);
+  color: #fff;
+  padding: 10mm 12mm;
+  border-radius: 3mm;
+  margin-top: 30mm;
+}
+.cover .doc-type {
+  font-size: 10pt; letter-spacing: 3px; text-transform: uppercase;
+  opacity: .85; margin-bottom: 6mm;
+}
+.cover h1.cover-title {
+  font-size: 23pt; font-weight: 800; line-height: 1.35;
+  margin: 0; border: none; padding: 0; color: #fff;
+}
+.cover .cover-subtitle {
+  font-size: 12pt; margin-top: 5mm; opacity: .92; font-weight: 400;
+}
+.cover .cover-meta {
+  margin-top: 14mm; font-size: 10.5pt; color: var(--muted);
+}
+.cover .cover-meta table { width: auto; min-width: 60%; }
+.cover .cover-meta td { border: none; padding: 1.2mm 6mm 1.2mm 0; background: none; }
+.cover .cover-meta td:first-child { color: var(--accent); font-weight: 700; white-space: nowrap; }
+.cover .cover-footer {
+  margin-top: auto; padding-top: 6mm;
+  border-top: 2px solid var(--accent);
+  display: flex; justify-content: space-between;
+  font-size: 9.5pt; color: var(--muted);
+}
+
+/* ---------- 본문 헤딩 ---------- */
+h1 {
+  font-size: 16pt; font-weight: 800; color: var(--accent);
+  border-bottom: 2.5px solid var(--accent);
+  padding-bottom: 2mm; margin: 12mm 0 5mm;
+  page-break-after: avoid;
+}
+h2 {
+  font-size: 13pt; font-weight: 700; color: var(--accent);
+  margin: 9mm 0 3.5mm; padding-left: 3mm;
+  border-left: 4px solid var(--accent);
+  page-break-after: avoid;
+}
+h3 {
+  font-size: 11.6pt; font-weight: 700; color: var(--ink);
+  margin: 7mm 0 2.5mm;
+  page-break-after: avoid;
+}
+h4 {
+  font-size: 10.2pt; font-weight: 700; color: var(--muted);
+  letter-spacing: .3px; margin: 5mm 0 2mm;
+  page-break-after: avoid;
+}
+
+p { margin: 0 0 3.2mm; }
+
+/* ---------- 표 ---------- */
+table {
+  width: 100%; border-collapse: collapse;
+  margin: 3.5mm 0 5mm; font-size: 9.4pt;
+}
+th {
+  background: var(--accent); color: #fff;
+  font-weight: 700; text-align: left;
+  padding: 2.2mm 2.8mm; border: 1px solid var(--accent);
+}
+td {
+  padding: 2mm 2.8mm; border: 1px solid var(--line);
+  vertical-align: top;
+}
+tr:nth-child(even) td { background: var(--bg-soft); }
+tr { page-break-inside: avoid; }
+
+/* ---------- 목록 ---------- */
+ul, ol { margin: 0 0 3.5mm; padding-left: 6mm; }
+li { margin-bottom: 1.2mm; }
+li.task { list-style: none; margin-left: -4.5mm; }
+
+/* ---------- 인용 (콜아웃) ---------- */
+blockquote {
+  margin: 4mm 0; padding: 3.5mm 5mm;
+  background: var(--accent-light);
+  border-left: 4px solid var(--accent);
+  border-radius: 0 2mm 2mm 0;
+  font-weight: 500;
+  page-break-inside: avoid;
+}
+blockquote p { margin: 0; }
+
+/* ---------- 코드 ---------- */
+code {
+  font-family: "SF Mono", Menlo, Consolas, monospace;
+  font-size: 8.8pt; background: var(--bg-soft);
+  border: 1px solid var(--line); border-radius: 1mm;
+  padding: 0.3mm 1.4mm; word-break: break-all;
+}
+pre {
+  background: #0f1a2b; color: #dfe8f5;
+  padding: 3.5mm 4.5mm; border-radius: 2mm;
+  font-size: 8.6pt; line-height: 1.5;
+  overflow-x: hidden; white-space: pre-wrap; word-break: break-all;
+  margin: 3.5mm 0 5mm;
+  page-break-inside: avoid;
+}
+pre code { background: none; border: none; color: inherit; padding: 0; }
+
+/* ---------- 기타 ---------- */
+hr { border: none; border-top: 1.5px solid var(--line); margin: 7mm 0; }
+a { color: var(--accent); text-decoration: none; border-bottom: 1px dotted var(--accent); }
+strong { font-weight: 700; }
+em { font-style: normal; font-weight: 600; color: var(--accent); }
+
+/* 심각도 뱃지 (텍스트 패턴 자동 감지 — 스크립트가 span 부여) */
+.sev { display: inline-block; font-size: 8.4pt; font-weight: 700;
+  padding: 0.2mm 2mm; border-radius: 1.2mm; margin-right: 1mm; }
+.sev-critical { background: #fee4e2; color: var(--danger); }
+.sev-major    { background: #fef0c7; color: var(--warn); }
+.sev-minor    { background: #e0eaff; color: var(--accent); }
+.sev-pass     { background: #d1fadf; color: var(--ok); }
+
+/* 주의: position:fixed 반복 푸터는 Chrome 헤드리스 인쇄에서
+   상단에 겹쳐 찍히는 버그가 있어 사용하지 않는다. */
+</style>
+</head>
+<body>
+
+<div class="cover">
+  <div class="band">
+    <div class="doc-type">{{DOC_TYPE}}</div>
+    <h1 class="cover-title">{{TITLE}}</h1>
+    <div class="cover-subtitle">{{SUBTITLE}}</div>
+  </div>
+  <div class="cover-meta">
+    <table>
+      <tr><td>작성일</td><td>{{DATE}}</td></tr>
+      <tr><td>작성</td><td>{{BRAND}}</td></tr>
+      {{COVER_EXTRA_ROWS}}
+    </table>
+  </div>
+  <div class="cover-footer"><span>{{BRAND}}</span><span>{{DATE}}</span></div>
+</div>
+
+<main class="content">
+{{CONTENT}}
+</main>
+
+</body>
+</html>

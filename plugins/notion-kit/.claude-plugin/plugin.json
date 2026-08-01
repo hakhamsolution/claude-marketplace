@@ -1,0 +1,6 @@
+{
+  "name": "notion-kit",
+  "description": "Notion 데이터베이스 설계·감사 에이전트",
+  "version": "1.0.0",
+  "author": { "name": "eungu" }
+}

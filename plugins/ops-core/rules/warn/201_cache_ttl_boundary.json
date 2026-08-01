@@ -1,0 +1,7 @@
+{
+  "id": "201",
+  "title": "Cache TTL 경계 경고",
+  "pattern": "sleep\\s+(2[5-9][0-9]|[3-9][0-9]{2})",
+  "reason": "2분 30초 이상 sleep은 cache TTL 5분에 근접한다. 이후 추가 대기가 발생하면 컨텍스트 재구성이 일어난다.",
+  "additionalContext": "현재 Claude Code cache TTL은 5분이다. 단일 turn 내 총 대기가 4분 30초를 초과하지 않도록 설계하라. 초과 가능성이 있으면 background 패턴으로 전환하라."
+}

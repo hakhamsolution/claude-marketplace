@@ -1,0 +1,6 @@
+{
+  "name": "doc-output",
+  "description": "마크다운을 고객 전달용 PDF로 렌더링",
+  "version": "1.0.0",
+  "author": { "name": "eungu" }
+}

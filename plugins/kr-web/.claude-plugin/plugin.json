@@ -1,0 +1,6 @@
+{
+  "name": "kr-web",
+  "description": "네이버 크롤링, 카카오 OAuth, Elementor DB 수술 등 한국 웹 실무",
+  "version": "1.0.0",
+  "author": { "name": "eungu" }
+}

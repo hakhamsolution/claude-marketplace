@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "name": "define-seo-strategy",
+  "owner": "doodledood",
+  "repo": "claude-code-plugins",
+  "path": "claude-plugins/solo-dev/skills/define-seo-strategy",
+  "branch": "main",
+  "sha": "818e0563948268e34a621d1c073b0515d41b0bf0",
+  "source": "manual"
+}

@@ -21,6 +21,27 @@
 `CLAUDE_PLUGIN_ROOT`가 있으면 플러그인 루트에서, 없으면 `~/.claude/rules/`에서 읽으므로
 플러그인 설치와 기존 로컬 설치 양쪽에서 같은 스크립트가 동작한다.
 
+## 이 리포가 SSOT다 — 옮기면 Codex가 깨진다
+
+로컬 정리 후 각 실행 표면은 이렇게 연결돼 있다.
+
+| 표면 | 연결 방식 |
+| --- | --- |
+| Claude Code (로컬) | 마켓플레이스 플러그인 설치본 (`~/.claude/plugins/cache/`) |
+| Claude Code (클라우드) | 리포 `.claude/settings.json` 선언 → 세션 시작 시 설치 |
+| Cowork / Desktop | Add from a repository 로 동기화 |
+| Codex | `~/.codex/skills/<name>` → 이 리포의 `plugins/*/skills/<name>` 심링크 |
+| Hermes | 해당 스킬 없음. 영향 없음 |
+
+Codex는 스킬을 절대경로로 직접 읽기 때문에(`sed -n '1,120p' .../SKILL.md` 형태) 플러그인
+캐시를 보지 못한다. 그래서 `~/.codex/skills`에서 이 리포로 심링크를 건다.
+
+**리포를 이동하거나 삭제하면 Codex 쪽 15개가 깨진 링크가 된다.** 옮길 경우 심링크를 다시 만든다.
+
+```bash
+find -L ~/.codex/skills -maxdepth 1 -type l   # 깨진 링크 점검
+```
+
 ## 설치
 
 ### 로컬 터미널

@@ -7,7 +7,7 @@ description: WordPress + Rank Math SEO 플러그인 사이트에 title/descripti
 
 `seo-audit`/`seo-solution`이 만든 처방을 실제로 사이트에 반영하는 실행 단계. WP 앱 비밀번호 + REST API만으로 동작하며, `requests` 등 외부 라이브러리 없이 표준 라이브러리만 쓴다.
 
-`SKILL_DIR` = 이 SKILL.md가 있는 폴더. 플러그인 설치·심링크·직접 복사 어느 경우든 이 파일 위치가 기준이다(`~/.claude/skills/`로 가정하지 않는다).
+`SKILL_DIR` = 이 SKILL.md가 있는 폴더. 플러그인 설치·심링크·직접 복사 어느 경우든 이 파일 위치가 기준이다(`~/.claude/skills/`로 가정하지 않는다). 아래 명령과 경로의 `SKILL_DIR`은 그 폴더의 절대 경로로 바꿔 쓴다.
 
 ## 언제 쓰나
 

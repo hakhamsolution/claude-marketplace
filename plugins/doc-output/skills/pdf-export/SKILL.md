@@ -7,7 +7,7 @@ description: 마크다운 리포트를 Chrome 헤드리스로 렌더링해 한�
 
 마크다운 파일을 비즈니스 문서 스타일의 A4 PDF로 변환한다. `pandoc`·`wkhtmltopdf`·`weasyprint`가 설치 안 된 환경(이 저장소가 그렇다)에서도 로컬 Chrome 헤드리스만으로 동작한다.
 
-`SKILL_DIR` = 이 SKILL.md가 있는 폴더. 플러그인 설치·심링크·직접 복사 어느 경우든 이 파일 위치가 기준이다(`~/.claude/skills/`로 가정하지 않는다).
+`SKILL_DIR` = 이 SKILL.md가 있는 폴더. 플러그인 설치·심링크·직접 복사 어느 경우든 이 파일 위치가 기준이다(`~/.claude/skills/`로 가정하지 않는다). 아래 명령과 경로의 `SKILL_DIR`은 그 폴더의 절대 경로로 바꿔 쓴다.
 
 ## 사용법
 

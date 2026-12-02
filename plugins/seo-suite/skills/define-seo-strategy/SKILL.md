@@ -95,7 +95,7 @@ Started: {timestamp}
 ```
 I can't create an SEO strategy without knowing WHO you're targeting.
 
-Please create your CUSTOMER.md first using the `define-customer-profile` skill.
+Please create your CUSTOMER.md first. The `define-customer-profile` skill builds it if you have that skill installed (it is not bundled with this plugin).
 
 SEO strategy without customer definition is just generic tactics—it won't resonate with anyone specific or help you prioritize.
 ```

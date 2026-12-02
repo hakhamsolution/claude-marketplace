@@ -7,7 +7,7 @@ description: 마크다운 리포트를 고정 디자인의 전문 PDF로 변환�
 
 마크다운 → 고정 디자인 PDF. 표지 자동 생성, A4, 한글 최적화(Apple SD Gothic Neo).
 
-`SKILL_DIR` = 이 SKILL.md가 있는 폴더. 플러그인 설치·심링크·직접 복사 어느 경우든 이 파일 위치가 기준이다(`~/.claude/skills/`로 가정하지 않는다).
+`SKILL_DIR` = 이 SKILL.md가 있는 폴더. 플러그인 설치·심링크·직접 복사 어느 경우든 이 파일 위치가 기준이다(`~/.claude/skills/`로 가정하지 않는다). 아래 명령과 경로의 `SKILL_DIR`은 그 폴더의 절대 경로로 바꿔 쓴다.
 
 ## 절대 원칙
 

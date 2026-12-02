@@ -7,10 +7,12 @@ description: 마크다운 리포트를 Chrome 헤드리스로 렌더링해 한�
 
 마크다운 파일을 비즈니스 문서 스타일의 A4 PDF로 변환한다. `pandoc`·`wkhtmltopdf`·`weasyprint`가 설치 안 된 환경(이 저장소가 그렇다)에서도 로컬 Chrome 헤드리스만으로 동작한다.
 
+`SKILL_DIR` = 이 SKILL.md가 있는 폴더. 플러그인 설치·심링크·직접 복사 어느 경우든 이 파일 위치가 기준이다(`~/.claude/skills/`로 가정하지 않는다).
+
 ## 사용법
 
 ```bash
-python3 ~/.claude/skills/pdf-export/scripts/md2pdf.py <입력.md> <출력.pdf>
+python3 SKILL_DIR/scripts/md2pdf.py <입력.md> <출력.pdf>
 ```
 
 - 입력·출력 경로는 상대/절대 둘 다 가능(내부에서 `.resolve()`로 절대화).
@@ -28,7 +30,7 @@ h1~h4, 표(`|`), 순서/비순서 목록(중첩 불가), 인용(`>`), 굵게(`**
 같은 디자인·Chrome 호출을 쓰되 지원 문법을 넓힌 변형. ABEL `outputs/AI-hub benchmarking/` PDF 7종(40쪽)으로 실전 검증됨.
 
 ```bash
-python3 ~/.claude/skills/pdf-export/scripts/md2pdf_rich.py <입력.md> <출력.pdf>
+python3 SKILL_DIR/scripts/md2pdf_rich.py <입력.md> <출력.pdf>
 ```
 
 - 추가 지원: 코드블록(``` — pre-wrap으로 넘침 방지), 중첩 목록·이어지는 설명 줄, 체크박스 `- [ ]`, 링크(`<a>` 유지), 표 셀 `\|`·리터럴 `\*` 이스케이프, 연속 인용을 한 박스로 합침.
@@ -51,7 +53,7 @@ python3 ~/.claude/skills/pdf-export/scripts/md2pdf_rich.py <입력.md> <출력.p
 ## 예시
 
 ```bash
-python3 ~/.claude/skills/pdf-export/scripts/md2pdf.py \
+python3 SKILL_DIR/scripts/md2pdf.py \
   "reports/example-edu.co.kr_고객보고_2026-07-13.md" \
   "reports/example-edu.co.kr_고객보고_2026-07-13.pdf"
 ```

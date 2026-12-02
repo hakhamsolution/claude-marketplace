@@ -7,6 +7,8 @@ description: WordPress + Rank Math SEO 플러그인 사이트에 title/descripti
 
 `seo-audit`/`seo-solution`이 만든 처방을 실제로 사이트에 반영하는 실행 단계. WP 앱 비밀번호 + REST API만으로 동작하며, `requests` 등 외부 라이브러리 없이 표준 라이브러리만 쓴다.
 
+`SKILL_DIR` = 이 SKILL.md가 있는 폴더. 플러그인 설치·심링크·직접 복사 어느 경우든 이 파일 위치가 기준이다(`~/.claude/skills/`로 가정하지 않는다).
+
 ## 언제 쓰나
 
 seo-solution 리포트에서 나온 FAIL 항목 중 아래에 해당하면 이 스킬:
@@ -36,13 +38,13 @@ seo-solution 리포트에서 나온 FAIL 항목 중 아래에 해당하면 이 �
 
 ### 1. 인증·라우트 확인 (항상 먼저)
 ```bash
-python3 ~/.claude/skills/wp-seo-rest/scripts/wp_seo_apply.py check
+python3 SKILL_DIR/scripts/wp_seo_apply.py check
 ```
 `rankmath/v1` 라우트가 안 잡히면 Rank Math가 아닌 다른 SEO 플러그인일 수 있다 — 그 경우 이 스킬은 meta/redirect/noindex에 쓸 수 없다(alt/trash는 WP 표준 API라 여전히 가능).
 
 ### 2. 변경 전 백업
 ```bash
-python3 wp_seo_apply.py backup --type page --ids 12,34 --out backup_$(date +%Y%m%d).json
+python3 SKILL_DIR/scripts/wp_seo_apply.py backup --type page --ids 12,34 --out backup_$(date +%Y%m%d).json
 ```
 
 ### 3. 입력 파일 준비
@@ -63,8 +65,8 @@ python3 wp_seo_apply.py backup --type page --ids 12,34 --out backup_$(date +%Y%m
 모든 쓰기 명령(`meta`/`alt`/`trash`/`noindex`/`redirect`/`comment`)은 `--apply` 없이 실행하면 dry-run이다. 출력을 사용자에게 보여주고 승인받은 뒤 `--apply`를 붙여 재실행한다.
 
 ```bash
-python3 wp_seo_apply.py meta --file final_copy.json          # dry-run
-python3 wp_seo_apply.py meta --file final_copy.json --apply  # 실제 적용
+python3 SKILL_DIR/scripts/wp_seo_apply.py meta --file final_copy.json          # dry-run
+python3 SKILL_DIR/scripts/wp_seo_apply.py meta --file final_copy.json --apply  # 실제 적용
 ```
 
 ### 5. 검증

@@ -7,6 +7,8 @@ description: 웹사이트 SEO/AEO/GEO 종합 진단. URL을 받아 결정론적 
 
 URL 하나를 입력받아 검색엔진·AI 크롤러 관점의 진단 리포트를 생성한다.
 
+`SKILL_DIR` = 이 SKILL.md가 있는 폴더. 플러그인 설치·심링크·직접 복사 어느 경우든 이 파일 위치가 기준이다(`~/.claude/skills/`로 가정하지 않는다).
+
 ## 절대 원칙
 
 1. **측정하지 않은 것을 말하지 않는다.** 모든 판정은 스크립트 출력 또는 실제 HTTP 응답을 근거로 한다. 근거 없는 항목은 "측정불가"로 표기한다.
@@ -19,8 +21,8 @@ URL 하나를 입력받아 검색엔진·AI 크롤러 관점의 진단 리포트
 
 ```bash
 # OUTDIR은 스크래치패드 하위 경로 사용 (예: $SCRATCHPAD/seo-<도메인>)
-bash ~/.claude/skills/seo-audit/scripts/collect.sh "<URL>" "<OUTDIR>"
-python3 ~/.claude/skills/seo-audit/scripts/parse.py "<OUTDIR>/main.html"
+bash SKILL_DIR/scripts/collect.sh "<URL>" "<OUTDIR>"
+python3 SKILL_DIR/scripts/parse.py "<OUTDIR>/main.html"
 ```
 
 - `collect.sh` 산출물: `summary.txt`(핵심 측정값), `main.html`, `headers.txt`, `robots.txt`, `sitemap.xml`, `redirects.txt`, `notfound.txt`, `mobile.txt`, `perf.txt`
@@ -35,7 +37,7 @@ python3 ~/.claude/skills/seo-audit/scripts/parse.py "<OUTDIR>/main.html"
 2. 각 URL을 수집·파싱:
 ```bash
 curl -s --max-time 25 -A "Mozilla/5.0 (compatible; Googlebot/2.1)" "<하위URL>" -o "<OUTDIR>/sub_N.html" -w "status: %{http_code}\n"
-python3 ~/.claude/skills/seo-audit/scripts/parse.py "<OUTDIR>/sub_N.html"
+python3 SKILL_DIR/scripts/parse.py "<OUTDIR>/sub_N.html"
 ```
 3. **판정 표** (기계적으로 적용):
 

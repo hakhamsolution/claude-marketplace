@@ -9,7 +9,7 @@
       "name": "seo-suite",
       "source": "./plugins/seo-suite",
       "description": "SEO/AEO/GEO 진단·솔루션·전략·제안 산정 스위트",
-      "version": "1.0.0"
+      "version": "1.0.1"
     },
     {
       "name": "kr-web",
@@ -21,7 +21,7 @@
       "name": "doc-output",
       "source": "./plugins/doc-output",
       "description": "마크다운을 고객 전달용 PDF로 렌더링",
-      "version": "1.0.0"
+      "version": "1.0.1"
     },
     {
       "name": "ops-core",
@@ -39,7 +39,7 @@
       "name": "biz-ops",
       "source": "./plugins/biz-ops",
       "description": "1인사업자·소상공인 법무·세무·재무 통합 운영 (디스패처 + 6개 전문 스킬)",
-      "version": "1.0.0"
+      "version": "1.0.1"
     }
   ]
 }

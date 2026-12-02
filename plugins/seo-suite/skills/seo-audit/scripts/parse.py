@@ -53,7 +53,11 @@ def extract(html: str) -> dict:
     m = re.search(r'<meta[^>]*name=["\']viewport["\'][^>]*content=["\']([^"\']*)', html, re.I)
     vp = m.group(1) if m else ""
     r["viewport"] = vp
-    r["viewport_blocks_zoom"] = ("maximum-scale=1" in vp) or ("user-scalable=no" in vp)
+    # 확대 차단 = maximum-scale 값이 1(1.0·1.00 포함)이거나 user-scalable=no. 대소문자·`=` 앞뒤 공백은 무시한다.
+    # 1 미만 값(0.5 등)과 user-scalable=0은 체크리스트 P-05 문구에 없어 차단으로 세지 않는다.
+    m = re.search(r"maximum-scale\s*=\s*(\d*\.?\d+)", vp, re.I)
+    scale_is_one = bool(m) and float(m.group(1)) == 1.0
+    r["viewport_blocks_zoom"] = scale_is_one or bool(re.search(r"user-scalable\s*=\s*no", vp, re.I))
 
     # --- 헤딩 ---
     h1s = re.findall(r"<h1[^>]*>(.*?)</h1>", html, re.S | re.I)
@@ -85,8 +89,9 @@ def extract(html: str) -> dict:
     # --- 이미지 ---
     imgs = re.findall(r"<img[^>]*>", html, re.I)
     r["img_total"] = len(imgs)
-    r["img_with_alt_attr"] = sum(1 for i in imgs if re.search(r"\balt=", i, re.I))
-    r["img_empty_alt"] = sum(1 for i in imgs if re.search(r'\balt=["\']\s*["\']', i, re.I))
+    # alt 속성만 센다: 앞 글자가 낱말 글자나 '-'이면(data-alt 등) 제외, '=' 앞뒤 공백 허용
+    r["img_with_alt_attr"] = sum(1 for i in imgs if re.search(r"(?<![\w-])alt\s*=", i, re.I))
+    r["img_empty_alt"] = sum(1 for i in imgs if re.search(r'(?<![\w-])alt\s*=\s*["\']\s*["\']', i, re.I))
     r["img_meaningful_alt"] = r["img_with_alt_attr"] - r["img_empty_alt"]
     r["img_lazy"] = sum(1 for i in imgs if re.search(r'loading=["\']lazy', i, re.I))
     r["img_srcset"] = sum(1 for i in imgs if "srcset" in i.lower())

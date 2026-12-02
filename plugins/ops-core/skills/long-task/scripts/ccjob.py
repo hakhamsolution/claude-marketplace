@@ -15,7 +15,9 @@ run 은 cmux 안($CMUX_WORKSPACE_ID 가 있고 PATH 에 cmux 가 있음)이면 .
 종료 코드: status·wait 0 성공 1 실패 2 실행 중(wait 는 시간 초과) 3 비정상 종료 4 작업 없음.
 status --all 1 실패·비정상 있음 2 실행 중 있음 0 그 밖. run 3 같은 이름 실행 중. tail 4 로그 없음.
 stop 0 그룹 종료·할 일 없음 1 프로세스 남음 3 확인 불가로 거절 4 작업 없음. --remote 5 SSH 실패.
-인자 오류는 2. 원격 서버 호환을 위해 파이썬 3.6 문법과 표준 라이브러리만 쓴다.
+인자 오류는 2. 작업 폴더는 내 소유·그룹과 다른 사용자 쓰기 불가·심링크 아님이어야 하고, 아니면
+(또는 로그 자리에 심링크가 있으면) 종료 6. run 은 없으면 0700 으로 만든다. 만드는 파일은 모두 0600.
+원격 서버 호환을 위해 파이썬 3.6 문법과 표준 라이브러리만 쓴다.
 """
 import argparse
 import errno
@@ -26,6 +28,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -42,6 +45,7 @@ STOP_GRACE = 10.0
 NOTIFY_TIMEOUT = 10
 KILL_GRACE = 5.0
 START_SLACK = 2  # ps lstart 는 초 단위로 잘린다
+REFUSED = 6  # 작업 폴더나 로그 자리가 안전하지 않다
 EXIT_BY_STATE = {"done_ok": 0, "done_fail": 1, "running": 2, "dead": 3, "missing": 4}
 LABEL = {"done_ok": "완료", "done_fail": "실패", "running": "실행 중",
          "dead": "비정상 종료", "missing": "없음"}
@@ -72,15 +76,47 @@ def job_path(name, suffix):
     return os.path.join(jobs_dir(), name + suffix)
 
 
-def write_atomic(path, text, private=False):
-    """임시 파일에 쓰고 이름을 바꿔 넣는다. 읽는 쪽이 반쯤 쓰인 파일을 보지 않는다."""
+def dir_problem(create):
+    """작업 폴더가 안전하면 None, 아니면 고치는 법까지 담은 이유. create 면 없을 때 0700 으로 만든다."""
+    d = jobs_dir()
+    if create:
+        try:
+            os.makedirs(d, mode=0o700, exist_ok=True)
+        except OSError:
+            pass  # 이유는 아래 lstat 이 가려 준다
+    try:
+        st = os.lstat(d)
+    except FileNotFoundError:
+        return "작업 폴더를 만들지 못했다: {}.".format(d) if create else None
+    except OSError as exc:
+        return "작업 폴더를 확인하지 못했다: {} ({}).".format(d, exc.strerror)
+    hint = " CC_JOBS_DIR 로 내 소유 폴더를 지정할 수도 있다."
+    if not stat.S_ISDIR(st.st_mode):  # lstat 이라 심링크도 여기서 걸린다
+        return "작업 폴더 자리가 진짜 폴더가 아니다(심링크 등): {}.{}".format(d, hint)
+    if st.st_uid != os.geteuid():
+        return "작업 폴더의 소유자가 내가 아니다(uid {}): {}.{}".format(st.st_uid, d, hint)
+    if st.st_mode & 0o022:
+        return ("작업 폴더를 그룹·다른 사용자가 쓸 수 있다: {}. chmod go-w {} 로 고치거나 "
+                "CC_JOBS_DIR 로 내 소유 폴더를 지정한다.".format(d, shlex.quote(d)))
+    return None
+
+
+def write_atomic(path, text):
+    """임시 파일(0600)에 쓰고 이름을 바꿔 넣는다. 읽는 쪽이 반쯤 쓰인 파일을 보지 않는다.
+
+    임시 파일은 O_EXCL·O_NOFOLLOW 로 새로 만든다. 그 이름이 이미 있으면(심링크 포함) 지우고
+    한 번만 다시 시도한다. unlink 와 rename 은 심링크를 따라가지 않는다.
+    """
     tmp = os.path.join(os.path.dirname(path),
                        ".{}.{}.tmp".format(os.path.basename(path), os.getpid()))
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600 if private else 0o644)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    try:
+        fd = os.open(tmp, flags, 0o600)
+    except FileExistsError:
+        os.unlink(tmp)
+        fd = os.open(tmp, flags, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(text)
-    if private:
-        os.chmod(tmp, 0o600)
     os.replace(tmp, path)
 
 
@@ -407,6 +443,13 @@ def supervise(name, argv, cwd, log_fd, cmux):
         os._exit(0)
 
 
+def open_log(path):
+    """로그를 새로 연다(0600). 그 자리에 심링크가 있으면 O_NOFOLLOW 때문에 OSError 다."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+    os.fchmod(fd, 0o600)  # 전에 있던 로그가 0644 였어도 0600 으로
+    return fd
+
+
 def cmd_run(ns):
     argv = ["/bin/bash", "-c", ns.sh] if ns.sh is not None else list(ns.cmd)
     try:
@@ -414,18 +457,22 @@ def cmd_run(ns):
     except OSError:
         cwd = None
     if cwd is None or not os.path.isdir(cwd):
-        say("작업 폴더가 없다: {}".format(ns.cwd or "(현재 폴더)"))
+        say("명령을 돌릴 폴더가 없다: {}".format(ns.cwd or "(현재 폴더)"))
         return 2
-    os.makedirs(jobs_dir(), exist_ok=True)
     info = job_info(ns.name)
     if info["state"] == "running":
         say("같은 이름의 작업이 실행 중이라 띄우지 않았다: {} (PID {}).".format(ns.name, info["pid"]))
         return 3
+    log = job_path(ns.name, ".log")
+    try:
+        log_fd = open_log(log)
+    except OSError as exc:
+        say("로그 파일을 열지 못해 띄우지 않았다: {} ({}). 심링크라면 지우고 다시 띄운다.".format(
+            log, exc.strerror))
+        return REFUSED
     for suf in (".exit", ".pid", ".meta", ".reported"):  # 옛 템플릿의 .done 은 두고 간다
         remove_quietly(job_path(ns.name, suf))
-    log = job_path(ns.name, ".log")
     cmux = notify_target(ns.no_notify)
-    log_fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_APPEND, 0o644)
     sys.stdout.flush()
     sys.stderr.flush()
     pid = os.fork()
@@ -433,7 +480,7 @@ def cmd_run(ns):
         supervise(ns.name, argv, cwd, log_fd, cmux)
     os.close(log_fd)
     meta = make_meta(cwd, ns.cmd, ns.sh, time.time(), cmux is not None)
-    write_atomic(job_path(ns.name, ".meta"), json.dumps(meta, ensure_ascii=False) + "\n", True)
+    write_atomic(job_path(ns.name, ".meta"), json.dumps(meta, ensure_ascii=False) + "\n")
     write_atomic(job_path(ns.name, ".pid"), "{}\n".format(pid))
     print(json.dumps({"job": ns.name, "pid": pid, "log": log, "started": meta["started"],
                       "notify": meta["notify"]}, ensure_ascii=False))
@@ -695,7 +742,11 @@ def main(argv=None):
     ns.cmd = cmd
     check_combos(parser, ns)
     if ns.remote is not None:
-        return run_remote(ns.remote, to_argv(ns))
+        return run_remote(ns.remote, to_argv(ns))  # 폴더 검사는 원격에서 돈다
+    problem = dir_problem(create=ns.command == "run")
+    if problem:
+        say(problem)
+        return REFUSED
     return HANDLERS[ns.command](ns)
 
 

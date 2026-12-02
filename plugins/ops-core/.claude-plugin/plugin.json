@@ -1,6 +1,6 @@
 {
   "name": "ops-core",
-  "description": "장기 작업 실행 규칙과 이를 강제하는 PostToolUse 가드",
-  "version": "1.0.1",
+  "description": "장기 작업 실행 도구(ccjob.py)·규칙과 이를 강제하는 PostToolUse 가드",
+  "version": "1.1.0",
   "author": { "name": "eungu" }
 }

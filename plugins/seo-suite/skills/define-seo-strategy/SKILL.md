@@ -19,7 +19,7 @@ This skill guides you through:
 0. **Prerequisite Check** - Verify CUSTOMER.md exists; stop if not
 1. **Existing Strategy Detection** - Check for SEO_STRATEGY.md; ask update vs fresh
 2. **Input Collection** - Gather website URL and product description
-3. **Parallel Research** - Launch 3 seo-researcher agents for comprehensive analysis
+3. **Parallel Research** - Launch 3 general-purpose subagents for comprehensive analysis
 4. **Document Generation** - Create SEO_STRATEGY.md with prioritized recommendations
 5. **Validation Loop** - Review sections with user, incorporate feedback
 6. **Finalization** - Add version history once approved
@@ -95,7 +95,7 @@ Started: {timestamp}
 ```
 I can't create an SEO strategy without knowing WHO you're targeting.
 
-Please create your CUSTOMER.md first using /define-customer.
+Please create your CUSTOMER.md first using the `define-customer-profile` skill.
 
 SEO strategy without customer definition is just generic tactics—it won't resonate with anyone specific or help you prioritize.
 ```
@@ -212,14 +212,14 @@ options:
 
 **Mark "Research" todo `in_progress`.**
 
-Launch 3 seo-researcher agents in parallel. Send all three agent invocations in a single message.
+Launch 3 general-purpose subagents in parallel. Send all three invocations in a single message.
 
-**IMPORTANT**: Use the `seo-researcher` agent for each research task.
+**IMPORTANT**: Give each research task to its own general-purpose subagent (Claude Code: the Agent/Task tool; Codex: `spawn_agent`).
 
 **Agent 1: Industry Analysis**
 
 ```
-Launch Task agent (subagent_type: seo-researcher) with prompt:
+Give a general-purpose subagent this prompt:
 
 "Research SEO and GEO best practices for [industry from CUSTOMER.md].
 
@@ -241,7 +241,7 @@ Return structured findings with confidence levels."
 **Agent 2: Competitor Structure Analysis**
 
 ```
-Launch Task agent (subagent_type: seo-researcher) with prompt:
+Give a general-purpose subagent this prompt:
 
 "Analyze competitor content structure and SEO patterns.
 
@@ -261,7 +261,7 @@ Return structured findings with specific observations."
 **Agent 3: Platform Requirements Analysis**
 
 ```
-Launch Task agent (subagent_type: seo-researcher) with prompt:
+Give a general-purpose subagent this prompt:
 
 "Research current citation requirements and patterns for each AI platform.
 

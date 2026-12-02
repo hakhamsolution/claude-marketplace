@@ -3,5 +3,5 @@
   "title": "5분 이상 동기 대기 차단",
   "pattern": "sleep\\s+([3-9][0-9]{2,}|[1-9][0-9]{3,})",
   "reason": "cache TTL 5분 초과 단일 Bash turn 동기 대기는 컨텍스트 손실 및 세션 타임아웃을 유발한다.",
-  "additionalContext": "3분 이상 소요 작업은 반드시 nohup + /tmp/cc_jobs/ 패턴으로 전환하라. ~/.claude/skills/long-task/SKILL.md 참조."
+  "additionalContext": "3분 이상 소요 작업은 반드시 nohup + /tmp/cc_jobs/ 패턴으로 전환하라. long-task 스킬 참조(ops-core 플러그인, Skill 도구 이름은 ops-core:long-task)."
 }

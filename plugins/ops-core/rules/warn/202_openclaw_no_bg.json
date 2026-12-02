@@ -3,5 +3,5 @@
   "title": "OpenClaw 원격 작업 background 미사용 경고",
   "pattern": "ssh\\s+root@5\\.182\\.17\\.93\\s+\"(?!.*nohup)(?!.*screen)",
   "reason": "OpenClaw 원격 작업을 nohup/screen 없이 실행하면 SSH 연결 종료 시 프로세스가 함께 종료된다.",
-  "additionalContext": "원격 서버에서 장기 작업은 반드시 nohup 또는 screen -S 패턴을 사용하라. long-task 스킬(ops-core 플러그인, Skill 도구 이름은 ops-core:long-task)의 'OpenClaw 원격 작업 시 패턴' 참조."
+  "additionalContext": "원격 서버의 장기 작업은 ccjob.py run <이름> --remote <ssh 대상> 으로 띄우거나 nohup·screen -S 를 써라. long-task 스킬(ops-core 플러그인, Skill 도구 이름은 ops-core:long-task)의 '원격 작업' 절 참조."
 }

@@ -4,13 +4,19 @@ description: >-
   3분 이상 걸리는 작업을 동기 대기 대신 background 실행으로 전환하는 절차.
   빌드·컴파일·테스트, 패키지 설치(pip/npm/cargo), 파일 다운로드·업로드,
   SSH 원격 실행처럼 한 턴 안에서 기다리면 컨텍스트 손실이나 세션 타임아웃을
-  유발하는 명령에 적용한다. nohup + /tmp/cc_jobs/ 로그 패턴과 상태 확인 방법을 담는다.
+  유발하는 명령에 적용한다. 실행·상태 확인·중지·정리는 scripts/ccjob.py 가 하고
+  로그와 종료 코드는 /tmp/cc_jobs/ 에 남는다.
 ---
 
 # SKILL: 장기 작업 실행 (Long-Task Execution)
 
 적용: 로컬(macOS + cmux) 및 OpenClaw 원격 작업 모두.
 이 스킬의 규칙은 같은 플러그인의 PostToolUse 가드(scripts/long_task_guard.py)가 기계로 강제한다.
+
+실행·상태 확인·중지·정리는 `scripts/ccjob.py` 가 한다. 이 문서는 판단이 필요한 것만 다룬다:
+무엇을 background 로 보낼지, 작업 이름을 어떻게 지을지, 상태를 읽고 다음에 무엇을 할지.
+
+`SKILL_DIR` = 이 SKILL.md가 있는 폴더. 플러그인 설치·심링크·직접 복사 어느 경우든 이 파일 위치가 기준이다(`~/.claude/skills/`로 가정하지 않는다). 아래 명령과 경로의 `SKILL_DIR`은 그 폴더의 절대 경로로 바꿔 쓴다.
 
 ---
 
@@ -37,164 +43,85 @@ Claude Code의 prompt cache TTL이 현재 5분으로 운영 중이다.
 
 ---
 
-## Background 실행 표준 패턴
+## 실행
 
 ```bash
-# 1. 작업 디렉토리 생성 (없으면 자동 생성)
-mkdir -p /tmp/cc_jobs
-
-# 2. JOB_NAME 지정 — 알아볼 수 있는 영문 snake_case (예: build_runway_mcp)
-JOB_NAME="<작업명>"
-LOG="/tmp/cc_jobs/${JOB_NAME}.log"
-PID_FILE="/tmp/cc_jobs/${JOB_NAME}.pid"
-DONE_FILE="/tmp/cc_jobs/${JOB_NAME}.done"
-
-# 3. 기존 완료 마커 제거 (재실행 시 오염 방지)
-rm -f "$DONE_FILE"
-
-# 4. background 실행 + 완료 마커 자동 생성
-nohup bash -c "
-  <실제 명령어> > '${LOG}' 2>&1
-  echo \$? > '${DONE_FILE}'
-" &
-echo $! > "$PID_FILE"
-
-# 5. 즉시 반환 — 다음 작업 수행 가능
-echo "🚀 백그라운드 시작: ${JOB_NAME}"
-echo "   PID:  $(cat ${PID_FILE})"
-echo "   로그: ${LOG}"
+python3 SKILL_DIR/scripts/ccjob.py run <작업명> -- <명령> [인자…]
+python3 SKILL_DIR/scripts/ccjob.py run <작업명> --sh '<셸 문자열>'      # 파이프·리다이렉트·&& 가 있을 때
+python3 SKILL_DIR/scripts/ccjob.py run <작업명> --cwd <폴더> -- <명령>
 ```
+
+- 작업명은 알아볼 수 있는 영문 snake_case 로 짓는다(예: `build_runway_mcp`). 영문·숫자·`_`·`.`·`-` 만 쓰고 64자까지다.
+- `run` 은 기다리지 않고 돌아온다. 표준 출력에 JSON 한 줄(`job`, `pid`, `log`, `started`, `notify`)을 찍는다.
+- 로그·PID·종료 코드는 `/tmp/cc_jobs/<작업명>.log`·`.pid`·`.exit` 에 남는다. 종료 표식은 `.exit` 다(`.done` 이 아니다).
+- 같은 이름의 작업이 실행 중이면 띄우지 않고 종료 3 으로 끝난다. 끝난 작업과 같은 이름으로 다시 띄우면 로그를 새로 쓴다.
 
 ---
 
-## Polling 패턴 — 매 turn 호출
+## 상태 확인 — 매 turn 호출
 
 **금지:** `while ! [ -f done ]; do sleep 30; done` 형태의 단일 turn 내 블로킹 루프
 
-**올바른 방식:** 매 turn마다 아래 함수를 호출하여 상태 확인 후 반환
+**올바른 방식:** 매 turn마다 상태를 한 번 확인하고 돌아온다.
 
 ```bash
-check_job() {
-  local job="$1"
-  local pid_file="/tmp/cc_jobs/${job}.pid"
-  local log_file="/tmp/cc_jobs/${job}.log"
-  local done_file="/tmp/cc_jobs/${job}.done"
-
-  if [ ! -f "$pid_file" ]; then
-    echo "❓ PID 파일 없음: $job"
-    return 1
-  fi
-
-  local pid
-  pid=$(cat "$pid_file")
-
-  if [ -f "$done_file" ]; then
-    local exit_code
-    exit_code=$(cat "$done_file")
-    if [ "$exit_code" = "0" ]; then
-      echo "✅ 완료: $job"
-    else
-      echo "❌ 실패 (종료코드 ${exit_code}): $job"
-    fi
-    echo "--- 마지막 10줄 ---"
-    tail -10 "$log_file"
-    return 0
-  fi
-
-  if kill -0 "$pid" 2>/dev/null; then
-    echo "🔄 실행중: $job (PID $pid)"
-    echo "--- 최근 로그 (tail -5) ---"
-    tail -5 "$log_file"
-    return 2
-  else
-    echo "⚠️ 프로세스 없음 (비정상 종료 가능성): $job"
-    echo "--- 마지막 10줄 ---"
-    tail -10 "$log_file"
-    return 3
-  fi
-}
-
-# 사용 예시
-check_job "build_runway_mcp"
+python3 SKILL_DIR/scripts/ccjob.py status <작업명> --tail 10     # 상태 한 줄과 로그 끝 10줄
+python3 SKILL_DIR/scripts/ccjob.py status --all                  # 전체 작업 현황
+python3 SKILL_DIR/scripts/ccjob.py wait <작업명> --timeout 120   # 끝나면 그때 돌아온다. 240초를 넘는 대기는 거절한다
+python3 SKILL_DIR/scripts/ccjob.py tail <작업명> -n 50
 ```
+
+| `status`·`wait` 종료 코드 | 뜻 | 다음 행동 |
+|------|------|-----------|
+| 0 | 완료(명령이 0 으로 끝남) | 결과물을 확인하고 다음 단계로 간다 |
+| 1 | 실패(명령이 0 이 아닌 코드로 끝남) | `tail` 로 로그를 읽고 원인을 찾는다 |
+| 2 | 실행 중(`wait` 는 시간 초과) | 다른 일을 하고 다음 turn 에 다시 확인한다 |
+| 3 | 비정상 종료(종료 코드를 남기지 못하고 사라짐) | 로그 끝을 읽고 재부팅·강제 종료가 있었는지 본다 |
+| 4 | 그런 작업 없음 | `status --all` 로 이름을 확인한다 |
+
+`--json` 을 붙이면 같은 내용에 명령·작업 폴더·시작 시각이 더해진 JSON 을 받는다.
+`nohup` 템플릿으로 띄운 예전 작업(`.pid`·`.log`·`.done`)도 `status` 로 읽을 수 있다.
 
 ---
 
-## cmux notify 연동 (로컬 macOS 전용)
-
-cmux 환경이 감지된 경우 (`$CMUX_WORKSPACE_ID`가 설정됨), background 작업 완료 시 자동 알림 발송:
+## 중지와 정리
 
 ```bash
-# cmux 환경 감지
-if [ -n "$CMUX_WORKSPACE_ID" ]; then
-  CMUX_AVAILABLE=true
-else
-  CMUX_AVAILABLE=false
-fi
-
-# notify 포함 완료 처리 템플릿
-nohup bash -c "
-  <실제 명령어> > '${LOG}' 2>&1
-  EXIT_CODE=\$?
-  echo \$EXIT_CODE > '${DONE_FILE}'
-  if [ \$EXIT_CODE -eq 0 ]; then
-    cmux notify --title '✅ 완료: ${JOB_NAME}' --body '작업이 성공적으로 완료됐습니다'
-  else
-    cmux notify --title '❌ 실패: ${JOB_NAME}' --body \"종료코드: \$EXIT_CODE — 로그: ${LOG}\"
-  fi
-" &
-echo $! > "$PID_FILE"
+python3 SKILL_DIR/scripts/ccjob.py stop <작업명>              # 프로세스 그룹에 SIGTERM, 10초 기다린다
+python3 SKILL_DIR/scripts/ccjob.py stop <작업명> --kill       # 10초 뒤에도 남으면 SIGKILL
+python3 SKILL_DIR/scripts/ccjob.py clean --days 7 --dry-run   # 지울 작업 목록만 본다
+python3 SKILL_DIR/scripts/ccjob.py clean --days 7             # 끝난 지 7일 넘은 작업 파일을 지운다
 ```
+
+- `/tmp/cc_jobs/` 는 세션들이 함께 쓴다. 멈추기 전에 `status <작업명> --json` 으로 명령과 시작 시각을 보고 내가 띄운 작업인지 확인한다.
+- `stop` 은 ccjob 이 띄운 작업에만 신호를 보낸다. 기록된 시작 시각과 PID 가 맞지 않으면 거절한다(종료 3). 그때는 PID 를 직접 죽이지 말고 `ps` 로 무엇인지 먼저 확인한다.
+- `clean` 은 ccjob 이 끝낸 작업만 지운다. 예전 템플릿 파일과 하위 폴더는 건드리지 않는다.
 
 ---
 
-## OpenClaw 원격 작업 시 패턴
+## cmux 알림 (로컬 macOS 전용)
 
-원격 서버에서 장기 작업 제출 후 로컬에서 완료 감지:
-
-```bash
-# 원격 제출
-ssh root@<SERVER_IP> "
-  mkdir -p /tmp/cc_jobs &&
-  JOB='<작업명>' &&
-  LOG=\"/tmp/cc_jobs/\${JOB}.log\" &&
-  DONE=\"/tmp/cc_jobs/\${JOB}.done\" &&
-  rm -f \"\$DONE\" &&
-  nohup bash -c \"<실제 명령어> > '\${LOG}' 2>&1; echo \\\$? > '\${DONE}'\" & &&
-  echo \$! > \"/tmp/cc_jobs/\${JOB}.pid\" &&
-  echo \"PID: \$(cat /tmp/cc_jobs/\${JOB}.pid)\"
-"
-
-# 원격 상태 polling (매 turn 호출)
-ssh root@<SERVER_IP> "
-  DONE='/tmp/cc_jobs/<작업명>.done'
-  LOG='/tmp/cc_jobs/<작업명>.log'
-  PID=\$(cat /tmp/cc_jobs/<작업명>.pid 2>/dev/null)
-  if [ -f \"\$DONE\" ]; then
-    CODE=\$(cat \"\$DONE\")
-    [ \"\$CODE\" = '0' ] && echo '✅ 완료' || echo \"❌ 실패(코드 \$CODE)\"
-    tail -10 \"\$LOG\"
-  elif kill -0 \"\$PID\" 2>/dev/null; then
-    echo '🔄 실행중'
-    tail -5 \"\$LOG\"
-  else
-    echo '⚠️ 비정상 종료'
-    tail -10 \"\$LOG\"
-  fi
-" | { read STATUS; echo "$STATUS"; [ "$STATUS" = "✅ 완료" ] && cmux notify --title "✅ OpenClaw 완료" --body "<작업명> 작업이 완료됐습니다"; }
-```
+cmux 안에서(`$CMUX_WORKSPACE_ID` 가 있고 PATH 에 `cmux` 가 있을 때) `run` 하면 작업이 끝날 때
+`cmux notify` 로 완료·실패를 한 번 알린다. 끄려면 `--no-notify` 를 붙인다.
+알림이 켜졌는지는 `run` 출력의 `notify` 값으로 본다.
 
 ---
 
-## 로그 관리
+## 원격 작업 (OpenClaw 등)
+
+하위 명령 뒤에 `--remote <ssh 대상>` 을 붙이면 같은 명령을 원격에서 돌린다.
+스크립트를 SSH 표준입력으로 넘기므로 원격에 설치할 것은 없다(원격에 python3 3.6 이상이 있어야 한다).
 
 ```bash
-# 오래된 작업 로그 정리 (7일 이상)
-find /tmp/cc_jobs/ -mtime +7 -delete
-
-# 전체 작업 현황 확인
-ls -la /tmp/cc_jobs/
+python3 SKILL_DIR/scripts/ccjob.py run <작업명> --remote root@<SERVER_IP> --sh '<실제 명령어>'
+python3 SKILL_DIR/scripts/ccjob.py status <작업명> --remote root@<SERVER_IP> --tail 10
+python3 SKILL_DIR/scripts/ccjob.py stop <작업명> --remote root@<SERVER_IP>
 ```
+
+- 작업은 SSH 연결이 끊긴 뒤에도 계속 돈다. 로그와 종료 코드는 원격의 `/tmp/cc_jobs/` 에 남는다.
+- SSH 접속 자체가 실패하면 종료 5 다. 작업 상태(0~4)와 구분해서 읽는다.
+- 원격 작업에는 cmux 알림이 붙지 않는다. 사람에게 알려야 하면 `status` 가 0 이나 1 을 돌려준 turn 에
+  `cmux notify --title "<제목>" --body "<본문>"` 을 한 번 부른다.
 
 ---
 
@@ -204,4 +131,6 @@ ls -la /tmp/cc_jobs/
 - 완료 시간 불명확한 명령을 동기적으로 실행
 - 원격 서버에서 SSH 연결 유지에 의존하는 장기 작업
 - 로그 파일 없는 background 실행 (디버깅 불가)
-- `.done` 마커 없는 background 실행 (완료 감지 불가)
+- 종료 코드를 남기지 않는 background 실행 (완료 감지 불가)
+
+`ccjob.py run` 으로 띄우면 로그와 종료 코드가 함께 남는다.

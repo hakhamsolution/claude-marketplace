@@ -1,0 +1,11 @@
+{
+  "title": "예시 병원 오시는 길과 진료 시간 안내",
+  "title_length": 21,
+  "meta_description": "예시 병원 오시는 길입니다. 지하철역에서 걸어서 5분 거리이며 건물 주차장을 이용할 수 있습니다. 평일과 토요일 진료 시간을 확인하세요.",
+  "meta_description_length": 76,
+  "canonical": "https://example.test/location/",
+  "h1_count": 1,
+  "h1_texts": ["오시는 길"],
+  "h1_is_text": true,
+  "text_length": 2000
+}

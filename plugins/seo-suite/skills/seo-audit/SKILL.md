@@ -13,7 +13,7 @@ URL 하나를 입력받아 검색엔진·AI 크롤러 관점의 진단 리포트
 
 1. **측정하지 않은 것을 말하지 않는다.** 모든 판정은 스크립트 출력 또는 실제 HTTP 응답을 근거로 한다. 근거 없는 항목은 "측정불가"로 표기한다.
 2. **체크리스트를 건너뛰지 않는다.** `references/checklist.md`의 모든 항목을 순서대로 평가하고, 각 항목에 측정값과 PASS/FAIL/N/A를 기록한다.
-3. **추측으로 점수를 매기지 않는다.** 점수는 체크리스트의 배점 규칙(checklist.md 하단)을 기계적으로 합산한다.
+3. **추측으로 점수를 매기지 않는다.** 점수는 `scripts/audit_score.py`가 체크리스트의 배점 규칙(checklist.md 하단)으로 계산한다. 손으로 다시 계산하지 않는다.
 
 ## 워크플로우
 
@@ -22,7 +22,7 @@ URL 하나를 입력받아 검색엔진·AI 크롤러 관점의 진단 리포트
 ```bash
 # OUTDIR은 스크래치패드 하위 경로 사용 (예: $SCRATCHPAD/seo-<도메인>)
 bash SKILL_DIR/scripts/collect.sh "<URL>" "<OUTDIR>"
-python3 SKILL_DIR/scripts/parse.py "<OUTDIR>/main.html"
+python3 SKILL_DIR/scripts/parse.py "<OUTDIR>/main.html" | tee "<OUTDIR>/main.json"
 ```
 
 - `collect.sh` 산출물: `summary.txt`(핵심 측정값), `main.html`, `headers.txt`, `robots.txt`, `sitemap.xml`, `redirects.txt`, `notfound.txt`, `mobile.txt`, `perf.txt`
@@ -37,7 +37,7 @@ python3 SKILL_DIR/scripts/parse.py "<OUTDIR>/main.html"
 2. 각 URL을 수집·파싱:
 ```bash
 curl -s --max-time 25 -A "Mozilla/5.0 (compatible; Googlebot/2.1)" "<하위URL>" -o "<OUTDIR>/sub_N.html" -w "status: %{http_code}\n"
-python3 SKILL_DIR/scripts/parse.py "<OUTDIR>/sub_N.html"
+python3 SKILL_DIR/scripts/parse.py "<OUTDIR>/sub_N.html" | tee "<OUTDIR>/sub_N.json"
 ```
 3. **판정 표** (기계적으로 적용):
 
@@ -47,6 +47,8 @@ python3 SKILL_DIR/scripts/parse.py "<OUTDIR>/sub_N.html"
 | 하위 페이지 title == 홈 title (2개 이상) | O-01 치명 FAIL |
 | 하위 description == 홈 description (2개 이상) | O-02 심각 FAIL |
 | 하위 페이지가 사이트맵·내부링크 어디에도 없는데 색인됨 | C-02 심각 FAIL (고아 페이지) |
+
+표의 1~3행은 Phase 4의 `audit_score.py`가 `sub_N.json`으로 적용한다. 4행(C-02)은 에이전트 A 결과로 직접 판정한다.
 
 ### Phase 3 — 병렬 조사 (서브에이전트 활용)
 
@@ -64,17 +66,34 @@ python3 SKILL_DIR/scripts/parse.py "<OUTDIR>/sub_N.html"
 
 ### Phase 4 — 체크리스트 평가
 
-`references/checklist.md`를 읽고 **전 항목**을 평가한다. 각 항목마다:
-- 측정값 (Phase 1~3의 실측 데이터 인용)
-- 판정 (PASS / FAIL / N/A / 측정불가)
-- FAIL 시 심각도 (체크리스트에 정의된 값 그대로)
+`references/checklist.md`의 **전 항목**을 `audit_score.py`로 판정한다. 스크립트는 배점·심각도를 실행 때마다 checklist.md에서 읽고, 측정값으로 확정되는 항목은 판정(PASS / FAIL / 부분 PASS / N/A)과 측정값을 적고, 사람이 봐야 하는 항목은 `unset`으로 남긴다.
 
-업종이 병원·클리닉·지역 서비스업이면 L(로컬) 항목을 반드시 포함한다. AEO/GEO 세부 기준은 `references/aeo-geo.md`를 참조한다.
+① 스크립트를 돌린다.
+```bash
+python3 SKILL_DIR/scripts/audit_score.py --parse "<OUTDIR>/main.json" --sub-dir "<OUTDIR>" \
+  --summary "<OUTDIR>/summary.txt" --industry "<업종>" > "<OUTDIR>/audit.json"
+```
+- `--industry`: `references/aeo-geo.md` 업종표의 업종명 하나(치과, 병원, 지역 매장/서비스, 커머스/플랫폼, 콘텐츠/미디어, B2B/SaaS). 표에 없는 업종이면 빼고 돌리고, A-01·L 항목은 업종표 기준으로 직접 판정한다.
+- 종료 코드: 0 = 점수까지 나옴, 3 = `unset` 항목이 남음, 2 = 입력·체크리스트 오류(메시지를 읽고 고친다).
+
+② `audit.json`의 `unset` 목록에 있는 항목만 직접 확인한다. 항목마다 `todo`에 남은 확인 사항이 적혀 있다. checklist.md 기준과 Phase 1~3 실측 데이터로 판정해 `<OUTDIR>/overrides.json`에 적는다.
+```json
+{"T-07": {"verdict": "PASS", "evidence": "구 도메인 없음 (에이전트 A 색인 조사)"}}
+```
+- `verdict`: PASS / FAIL / N/A / 측정불가. 부분 점수가 있는 T-08·C-03·A-01은 PARTIAL(부분 PASS)도 쓸 수 있다.
+- `evidence`는 비우지 않는다. 실측 데이터를 인용한다.
+- 스크립트가 이미 확정한 판정은 overrides로 뒤집지 않는다(종료 코드 2). 측정값이 틀렸다고 확인한 경우에만 `--allow-override-auto`를 붙이고, 그 근거를 리포트에 적는다.
+
+③ `--overrides "<OUTDIR>/overrides.json"`를 붙여 다시 돌린다. 종료 코드가 0이 될 때까지 ②~③을 반복한다. `--partial`은 `unset`을 분모에서 뺀 잠정 점수(`provisional: true`)를 내는 중간 확인용이고 리포트에는 쓰지 않는다.
+
+④ 종료 코드 0의 출력을 그대로 쓴다. 점수·등급·상한은 `score`(final, grade, cap), FAIL 목록은 `fail_ids`·`critical_fail_ids`, 심각도는 항목별 `severity`, 부록 A 판정표는 같은 명령에 `--format md`를 붙인 출력이다. 점수를 손으로 다시 계산하거나 고치지 않는다.
+
+업종이 병원·클리닉·지역 서비스업이면 L(로컬) 항목을 반드시 포함한다(지역 업종을 `--industry`로 주면 스크립트가 L 항목을 판정 대상으로 둔다). AEO/GEO 세부 기준은 `references/aeo-geo.md`를 참조한다.
 
 ### Phase 5 — 리포트 생성
 
 1. `references/report-template.md`의 골격을 그대로 사용한다 (섹션 추가는 허용, 삭제는 금지).
-2. 점수는 checklist.md 하단의 배점 규칙으로 산출한다 (치명 FAIL 존재 시 상한 적용 포함).
+2. 점수·등급(치명 FAIL 상한 포함)과 부록 A 판정표는 Phase 4 스크립트 출력을 그대로 옮긴다.
 3. 리포트 파일 저장: 사용자가 위치를 지정하지 않았으면 프로젝트의 `reports/<도메인>_SEO_진단_<YYYY-MM-DD>.md`
 4. 채팅 응답은 리포트 요약(총평 1문장 + 치명/심각 문제 목록 + 점수)으로 마무리하고 파일 경로를 알려준다.
 

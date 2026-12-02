@@ -286,8 +286,8 @@ user_invocable_name: biz-tax-team
 
 ### 도구 우선순위
 
-1. **로컬 MCP 우선** (`mcp__korean-law__*`) — `LAW_OC` 환경변수 활성 시
-2. **원격 MCP 보조** (`mcp__claude_ai_korean-law-MCP__*`) — fallback
+1. **`korean-law` 스킬 우선** — 설치돼 있으면 그 스킬로 조회
+2. **MCP 도구 보조** — 세션 도구 목록에 이름에 `korean-law`가 들어간 MCP 도구가 있으면 그것을 쓴다. 접두사는 설치마다 달라(`mcp__korean-law__`, `mcp__claude_ai_korean-law__` 등) 목록에서 확인한다. 로컬 설치형은 `LAW_OC` 환경변수 활성 시
 3. **둘 다 실패** → 일반 지식 + "법령 본문 미확인" 경고 푸터
 
 ---

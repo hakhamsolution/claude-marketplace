@@ -194,7 +194,7 @@ T-01~T-11 (기술) / O-01~O-08 (온페이지) / C-01~C-05 (콘텐츠) / P-01~P-0
 ## A-01 구조화 데이터
 
 - **처방**: 업종 필수 스키마(aeo-geo.md 업종표)를 JSON-LD로 추가. platforms.md에 업종별 완성 템플릿 있음 — 복사 후 값만 교체.
-- **담당**: 개발 / **검증**: `curl -s <URL> | python3 ~/.claude/skills/seo-audit/scripts/parse.py /dev/stdin` 의 jsonld_types 또는 구글 리치 결과 테스트
+- **담당**: 개발 / **검증**: `curl -s <URL> | python3 <parse.py> /dev/stdin`(parse.py는 seo-audit 스킬 폴더의 `scripts/parse.py`) 의 jsonld_types 또는 구글 리치 결과 테스트
 - **효과·시차**: 리치 결과·AI 추출 대응. 2~6주
 
 ## A-02 AI 크롤러 정책

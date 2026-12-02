@@ -7,6 +7,8 @@ description: 마크다운 리포트를 고정 디자인의 전문 PDF로 변환�
 
 마크다운 → 고정 디자인 PDF. 표지 자동 생성, A4, 한글 최적화(Apple SD Gothic Neo).
 
+`SKILL_DIR` = 이 SKILL.md가 있는 폴더. 플러그인 설치·심링크·직접 복사 어느 경우든 이 파일 위치가 기준이다(`~/.claude/skills/`로 가정하지 않는다). 아래 명령과 경로의 `SKILL_DIR`은 그 폴더의 절대 경로로 바꿔 쓴다.
+
 ## 절대 원칙
 
 1. **디자인을 새로 만들지 않는다.** 디자인은 `assets/report-template.html`에 고정되어 있다. CSS를 작성하거나 템플릿을 수정하지 말 것 — 편차의 근원이다. 사용자가 명시적으로 디자인 변경을 요청한 경우에만 템플릿을 수정한다.
@@ -27,7 +29,7 @@ description: 마크다운 리포트를 고정 디자인의 전문 PDF로 변환�
 ### 2단계 — 변환
 
 ```bash
-python3 ~/.claude/skills/report-pdf/scripts/md2pdf.py "<입력.md>" \
+python3 SKILL_DIR/scripts/md2pdf.py "<입력.md>" \
   -o "<출력.pdf>" --brand "<작성 주체>" [--subtitle "<부제>"]
 ```
 

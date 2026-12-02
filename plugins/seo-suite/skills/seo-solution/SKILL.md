@@ -7,10 +7,12 @@ description: SEO 진단 리포트를 입력받아 실행 가능한 솔루션 문
 
 진단 리포트의 FAIL 항목들을 실행 가능한 처방으로 변환한다.
 
+`SKILL_DIR` = 이 SKILL.md가 있는 폴더. 플러그인 설치·심링크·직접 복사 어느 경우든 이 파일 위치가 기준이다(`~/.claude/skills/`로 가정하지 않는다). 아래 명령과 경로의 `SKILL_DIR`은 그 폴더의 절대 경로로 바꿔 쓴다.
+
 ## 입력 확인 (가장 먼저)
 
 1. **진단 리포트 확보**: 대화에서 seo-audit 리포트(또는 동등한 진단 자료)를 찾는다. 없으면 파일 경로를 물어보고, 그것도 없으면 seo-audit 스킬을 먼저 실행한다.
-2. **FAIL ID 목록 추출**: 리포트 부록 A(체크리스트 판정)에서 FAIL 항목의 ID를 전부 나열한다. ID가 없는 리포트라면 문제 서술을 checklist ID에 수동 매핑한다 (매핑 기준: `~/.claude/skills/seo-audit/references/checklist.md`).
+2. **FAIL ID 목록 추출**: 리포트 부록 A(체크리스트 판정)에서 FAIL 항목의 ID를 전부 나열한다. ID가 없는 리포트라면 문제 서술을 checklist ID에 수동 매핑한다 (매핑 기준: `SKILL_DIR/../seo-audit/references/checklist.md`).
 3. **플랫폼 판별**: 리포트의 측정값에서 플랫폼 단서를 찾는다.
 
 | 단서 | 플랫폼 |

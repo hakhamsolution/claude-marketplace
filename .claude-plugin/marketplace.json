@@ -9,7 +9,7 @@
       "name": "seo-suite",
       "source": "./plugins/seo-suite",
       "description": "SEO/AEO/GEO 진단·솔루션·전략·제안 산정 스위트",
-      "version": "1.0.1"
+      "version": "1.1.0"
     },
     {
       "name": "kr-web",

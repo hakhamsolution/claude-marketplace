@@ -10,6 +10,8 @@
 .exit 가 종료 코드 한 줄이다. .reported 는 알린 표식 자리로, 만들지 않고 run·clean 이 지우기만 한다.
 <이름>.lock 은 run·clean 이 flock 으로 쥐는 이름별 잠금이다. 쥔 프로세스가 죽으면 커널이 풀므로
 낡은 파일이 남아도 막지 않는다. --remote 는 원격에서 같은 코드가 돌아 원격의 잠금을 쓴다.
+stop 도 검증·신호·대기·대체 .exit 쓰기를 이 잠금 안에서 한다(최대 STOP_GRACE+KILL_GRACE 쯤). 그동안 같은
+이름의 run 은 LOCK_WAIT 만큼 기다린 뒤 3 으로 거절되고 clean 은 그 이름을 건너뛴다.
 옛 long_task_guard.py 는 *.done 을 Bash 호출마다 다시 알리므로 ccjob 은 .done 을 쓰지 않는다.
 완료 확인은 status·wait 로 한다. .meta 가 없는 옛 템플릿 작업의 .done 은 읽기만 한다.
 run 은 cmux 안($CMUX_WORKSPACE_ID 가 있고 PATH 에 cmux 가 있음)이면 .exit 를 쓴 뒤 cmux notify 로
@@ -18,7 +20,7 @@ run 은 cmux 안($CMUX_WORKSPACE_ID 가 있고 PATH 에 cmux 가 있음)이면 .
 status --all 1 실패·비정상 있음 2 실행 중 있음 0 그 밖. run 3 같은 이름 실행 중(동시에 띄우는 중 포함),
 1 감독자가 세션 우두머리가 됐다는 신호를 못 보내 띄우지 못함(기록을 남기지 않는다).
 tail 4 로그 없음. stop 0 그룹 종료·할 일 없음 1 프로세스 남음 4 작업 없음, 3 시작 시각·그룹을 확인하지
-못해 거절(신호를 보내기 전에 시작 시각 대조가 성공해야 한다). --remote 5 SSH 실패.
+못했거나 이름 잠금을 못 잡아 거절(신호를 보내기 전에 시작 시각 대조가 성공해야 한다). --remote 5 SSH 실패.
 인자 오류는 2. 작업 폴더는 내 소유·그룹과 다른 사용자 쓰기 불가·심링크 아님이어야 하고, 아니면
 (또는 로그·잠금 자리에 심링크가 있으면) 종료 6. run 은 없으면 0700 으로 만든다. 만드는 파일은 모두 0600.
 프로세스 그룹에 좀비만 남았으면 끝난 것으로 본다(ps 로 상태를 읽고, ps 를 못 쓰면 남아 있다고 본다).
@@ -51,7 +53,7 @@ WAIT_MAX = 240
 STOP_GRACE = 10.0
 NOTIFY_TIMEOUT = 10
 KILL_GRACE = 5.0
-LOCK_WAIT = 5.0  # 같은 이름을 동시에 띄울 때 이름별 잠금을 기다리는 시간(초)
+LOCK_WAIT = 5.0  # 같은 이름을 동시에 띄우거나 멈출 때 이름별 잠금을 기다리는 시간(초)
 # 감독자가 세션 우두머리가 됐다는 신호를 기다리는 시간(초). setsid 는 마이크로초 일이라 이 시간을 넘기면
 # 자식이 멈췄다고 본다. 부모는 신호를 읽을 때까지 이름 잠금을 쥐므로 LOCK_WAIT 와 같게 둬서, 뒤따르는
 # 제출이 한 번은 기다릴 수 있게 한다.
@@ -555,7 +557,7 @@ def cmd_run(ns):
     try:
         lock_fd = acquire_name_lock(ns.name, LOCK_WAIT)
     except LockBusy:
-        say("같은 이름의 작업을 다른 실행이 지금 띄우는 중이라 띄우지 않았다: {}.".format(ns.name))
+        say("다른 실행이 이 이름을 쓰는 중이라 띄우지 않았다: {} (같은 이름을 띄우거나 멈추는 중).".format(ns.name))
         return 3
     except OSError as exc:
         say("이름별 잠금 파일을 열거나 잠그지 못해 띄우지 않았다: {} ({}).".format(
@@ -723,7 +725,18 @@ def wait_group_gone(pgid, seconds):
     return True
 
 
-def terminate_group(name, pgid, force):
+def job_identity(name):
+    """(.pid 의 PID, .meta 의 시작 시각). 같은 작업인지 가르는 데 쓴다. 못 읽은 쪽은 None."""
+    meta = read_meta(name) or {}
+    return read_int(job_path(name, ".pid")), meta.get("started_ts")
+
+
+def terminate_group(name, pgid, force, seen=None):
+    """그룹에 SIGTERM, 남으면(force 일 때) SIGKILL. 이름 잠금을 쥔 채로 부른다.
+
+    seen 은 신호를 보내기로 한 작업의 job_identity 다. 감독자까지 함께 죽어 .exit 가 없을 때 대신 적는데,
+    그 직전에 기록이 아직 그 작업의 것인지 한 번 더 본다. seen 이 없으면(None) 대신 적지 않는다.
+    """
     if not signal_group(pgid, signal.SIGTERM):
         return 3
     if wait_group_gone(pgid, STOP_GRACE):
@@ -739,7 +752,8 @@ def terminate_group(name, pgid, force):
     signal_group(pgid, signal.SIGKILL)
     gone = wait_group_gone(pgid, KILL_GRACE)
     mark = job_path(name, ".exit")
-    if gone and not os.path.exists(mark):  # 감독자도 같은 그룹이라 함께 죽었다. 대신 적는다
+    if gone and not os.path.exists(mark) and job_identity(name) == seen:
+        # 감독자도 같은 그룹이라 함께 죽었다. 대신 적는다. 기록이 바뀌었으면 남의 작업이라 적지 않는다
         write_atomic(mark, "{}\n".format(128 + int(signal.SIGKILL)))
     if gone:
         say("SIGKILL 로 프로세스 그룹 {} 전체를 끝냈다. 자식 프로세스도 남지 않았다.".format(pgid))
@@ -748,16 +762,48 @@ def terminate_group(name, pgid, force):
     return 1
 
 
-def cmd_stop(ns):
+def stop_idle(name, info):
+    say("실행 중이 아니라 아무것도 하지 않았다: {} ({}).".format(name, LABEL[info["state"]]))
+    return 4 if info["state"] == "missing" else 0
+
+
+def stop_locked(ns, seen):
+    """이름 잠금을 쥔 채 부른다. 잠금 전에 본 것(seen)을 믿지 않고 상태를 다시 읽는다."""
     info = job_info(ns.name)
     if info["state"] != "running":
-        say("실행 중이 아니라 아무것도 하지 않았다: {} ({}).".format(ns.name, LABEL[info["state"]]))
-        return 4 if info["state"] == "missing" else 0
+        return stop_idle(ns.name, info)
+    if job_identity(ns.name) != seen:
+        say("잠금을 기다리는 사이 같은 이름의 작업이 바뀌어 신호를 보내지 않았다: {}.".format(ns.name))
+        return 3
     refusal = stop_refusal(ns.name, info["pid"], info["pid_check"])
     if refusal:
         say(refusal + " 신호를 보내지 않았다.")
         return 3
-    return terminate_group(ns.name, info["pid"], ns.kill)
+    return terminate_group(ns.name, info["pid"], ns.kill, seen)
+
+
+def cmd_stop(ns):
+    """검증·신호·대기·대체 종료 표시 쓰기를 이름 잠금 안에서 한다. 최대 STOP_GRACE + KILL_GRACE 쯤 쥔다."""
+    seen = job_identity(ns.name)
+    info = job_info(ns.name)
+    if info["state"] != "running":
+        return stop_idle(ns.name, info)
+    if info["pid"] != seen[0]:  # 두 번 읽는 사이 작업이 바뀌었다
+        say("읽는 사이 같은 이름의 작업이 바뀌어 신호를 보내지 않았다: {}.".format(ns.name))
+        return 3
+    try:
+        lock_fd = acquire_name_lock(ns.name, LOCK_WAIT)
+    except LockBusy:
+        say("다른 실행이 이 이름을 쓰는 중이라 신호를 보내지 않았다: {}.".format(ns.name))
+        return 3
+    except OSError as exc:
+        say("이름별 잠금 파일을 열거나 잠그지 못해 신호를 보내지 않았다: {} ({}).".format(
+            job_path(ns.name, ".lock"), exc.strerror))
+        return REFUSED
+    try:
+        return stop_locked(ns, seen)
+    finally:
+        os.close(lock_fd)
 
 
 def finished_before(name, cutoff):

@@ -84,6 +84,25 @@ ccjob.READY_WAIT = float(ready_wait)
 sys.exit(ccjob.main(["run", name, "--no-notify", "--", "sleep", "20"]))
 """
 
+# stop --kill 을 STOP_GRACE 3초로 돌리는 일꾼(운영 코드의 10초를 기다리지 않으려고 이 프로세스 안에서만 바꾼다).
+STOP_WORKER = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import ccjob
+ccjob.STOP_GRACE = float(sys.argv[3])
+sys.exit(ccjob.main(["stop", sys.argv[2], "--kill"]))
+"""
+
+# SIGTERM 을 무시하는 자손을 거느린 명령. 부모는 SIGTERM 으로 죽고, 자손(같은 그룹)은 남는다.
+STUBBORN_CHILD = (
+    "import os, signal, sys, time\n"
+    "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+    "open(sys.argv[1], 'w').write(str(os.getpid()))\n"
+    "time.sleep(60)\n")
+STUBBORN_PARENT = (
+    "import subprocess, sys\n"
+    "subprocess.Popen([sys.executable, '-c', sys.argv[3], sys.argv[1], sys.argv[2]]).wait()\n")
+
 # 좀비 그룹: 우두머리가 sleep 하나를 남기고 끝난다. 시험이 wait 하지 않으므로 우두머리는 좀비로 남는다.
 LEADER_WITH_MEMBER = """
 import subprocess
@@ -199,6 +218,14 @@ class JobsDirCase(unittest.TestCase):
         ccjob.write_atomic(self.path(".meta"), json.dumps(meta) + "\n")
         ccjob.write_atomic(self.path(".pid"), "{}\n".format(pid))
 
+    def fake_ssh_env(self):
+        bin_dir = tempfile.mkdtemp(dir=self.aux)
+        ssh = os.path.join(bin_dir, "ssh")
+        with open(ssh, "w") as f:
+            f.write(FAKE_SSH)
+        os.chmod(ssh, 0o755)
+        return dict(os.environ, PATH=bin_dir + os.pathsep + os.environ.get("PATH", ""))
+
     def hold_lock(self, name):
         """이름별 잠금 파일을 직접 flock 으로 쥔다(ccjob 코드를 거치지 않는다)."""
         fd = os.open(self.path(".lock", name), os.O_RDWR | os.O_CREAT, 0o600)
@@ -268,6 +295,117 @@ class StopNeedsVerifiedStart(JobsDirCase):
         proc = self.cli("stop", self.name)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(ccjob.read_int(self.path(".exit")), 128 + int(signal.SIGTERM))
+
+
+class StopHoldsNameLock(JobsDirCase):
+    """stop 은 이름 잠금을 쥔 채 검증·신호·대기·대체 종료 표시 쓰기를 한다. 그 사이 run·clean 은 끼어들지 못한다."""
+
+    def start_stubborn_job(self):
+        marker = os.path.join(self.aux, "stubborn.pid")
+        self.launch(self.name, sys.executable, "-c", STUBBORN_PARENT, marker, self.name,
+                    STUBBORN_CHILD)
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                with open(marker) as f:
+                    child = int(f.read())
+                break
+            except (OSError, ValueError):
+                self.assertLess(time.monotonic(), deadline, "자손이 SIGTERM 무시를 설정하지 않았다")
+                time.sleep(0.01)
+        self.loose.append((child, self.name))
+
+    def start_stop(self):
+        """stop --kill 을 띄우고, SIGTERM 으로 주 명령이 죽어 감독자가 .exit 를 쓴 때(자손은 남음)에 돌려준다."""
+        proc = subprocess.Popen([sys.executable, "-c", STOP_WORKER, HERE, self.name, "3"],
+                                stdout=PIPE, stderr=PIPE, universal_newlines=True)
+        self.children.append(proc)
+        deadline = time.monotonic() + 30
+        while not os.path.exists(self.path(".exit")):
+            self.assertLess(time.monotonic(), deadline, "감독자가 .exit 를 쓰지 않았다")
+            time.sleep(0.01)
+        return proc
+
+    def run_during_stop(self, *extra, env=None):
+        self.start_stubborn_job()
+        stopper = self.start_stop()
+        second = subprocess.run([sys.executable, SCRIPT, "run", self.name, "--no-notify"]
+                                + list(extra) + ["--"] + LONG, stdout=PIPE, stderr=PIPE,
+                                universal_newlines=True, timeout=60, env=env)
+        _, err = stopper.communicate(timeout=60)
+        self.track(second.stdout)
+        self.assertEqual(stopper.returncode, 0, err)
+        return second
+
+    def assert_new_job_untouched(self, second):
+        if second.returncode == 3:  # 잠금을 못 잡고 거절됐다. 옛 작업의 .exit 가 그대로 있어야 한다
+            self.assertEqual(ccjob.job_info(self.name)["state"], "done_fail")
+            return
+        self.assertEqual(second.returncode, 0, second.stderr)
+        info = ccjob.job_info(self.name)
+        self.assertEqual(info["state"], "running", info)  # 수정 전: done_fail (종료 코드 137)
+        self.assertFalse(os.path.exists(self.path(".exit")))
+
+    def test_run_during_stop_does_not_get_its_exit_marker_overwritten(self):
+        self.assert_new_job_untouched(self.run_during_stop())
+
+    def test_remote_run_during_stop_is_protected_too(self):
+        second = self.run_during_stop("--remote", "fake-host", env=self.fake_ssh_env())
+        self.assert_new_job_untouched(second)
+
+    def test_clean_skips_the_name_while_stop_runs(self):
+        self.start_stubborn_job()
+        stopper = self.start_stop()
+        old = time.time() - 30 * 86400
+        os.utime(self.path(".exit"), (old, old))
+        proc = self.cli("clean", "--days", "1")
+        stopper.communicate(timeout=60)
+        self.assertNotIn(self.name, proc.stdout)
+        for suffix in (".pid", ".meta", ".exit"):
+            self.assertTrue(os.path.exists(self.path(suffix)), suffix)
+
+    def test_stop_refuses_when_the_name_lock_is_busy(self):
+        self.launch(self.name, *LONG)
+        self.hold_lock(self.name)
+        err = io.StringIO()
+        with mock.patch.object(ccjob, "signal_group", return_value=True) as sent, \
+                mock.patch.object(ccjob, "STOP_GRACE", 0.2), \
+                mock.patch.object(ccjob, "LOCK_WAIT", 0.3), contextlib.redirect_stderr(err):
+            code = ccjob.main(["stop", self.name])
+        self.assertEqual(code, 3, err.getvalue())
+        sent.assert_not_called()
+        self.assertIn("신호를 보내지 않았다", err.getvalue())
+
+    def test_stop_does_not_signal_a_job_replaced_while_waiting_for_the_lock(self):
+        self.launch(self.name, *LONG)
+        err = io.StringIO()
+        with mock.patch.object(ccjob, "signal_group", return_value=True) as sent, \
+                contextlib.redirect_stderr(err):
+            code = ccjob.stop_locked(SimpleNamespace(name=self.name, kill=False), (999999, 1.0))
+        self.assertEqual(code, 3, err.getvalue())
+        sent.assert_not_called()
+
+    def test_exit_marker_is_not_written_for_a_replaced_record(self):
+        target = self.spawn_leader()
+        self.write_record(target, 1000.0)
+        seen = ccjob.job_identity(self.name)
+        self.write_record(target + 1, 2000.0)  # 그 사이 같은 이름의 새 작업이 기록됐다
+        with mock.patch.object(ccjob, "signal_group", return_value=True), \
+                mock.patch.object(ccjob, "wait_group_gone", side_effect=[False, True]), \
+                contextlib.redirect_stderr(io.StringIO()):
+            code = ccjob.terminate_group(self.name, target, True, seen)
+        self.assertEqual(code, 0)
+        self.assertFalse(os.path.exists(self.path(".exit")))
+
+    def test_exit_marker_is_written_for_the_same_record(self):
+        target = self.spawn_leader()
+        self.write_record(target, 1000.0)
+        seen = ccjob.job_identity(self.name)
+        with mock.patch.object(ccjob, "signal_group", return_value=True), \
+                mock.patch.object(ccjob, "wait_group_gone", side_effect=[False, True]), \
+                contextlib.redirect_stderr(io.StringIO()):
+            code = ccjob.terminate_group(self.name, target, True, seen)
+        self.assertEqual((code, ccjob.read_int(self.path(".exit"))), (0, 137))
 
 
 class SupervisorReadiness(JobsDirCase):
@@ -388,14 +526,6 @@ class SameNameRace(JobsDirCase):
             self.assertLess(time.monotonic(), deadline, "일꾼이 준비되지 않았다")
             time.sleep(0.01)
 
-    def fake_ssh_env(self):
-        bin_dir = tempfile.mkdtemp(dir=self.aux)
-        ssh = os.path.join(bin_dir, "ssh")
-        with open(ssh, "w") as f:
-            f.write(FAKE_SSH)
-        os.chmod(ssh, 0o755)
-        return dict(os.environ, PATH=bin_dir + os.pathsep + os.environ.get("PATH", ""))
-
     def race(self, name, workers=12, remote=False):
         gate = os.path.join(self.aux, name + ".gate")
         env = self.fake_ssh_env() if remote else None
@@ -456,6 +586,7 @@ class NameLock(JobsDirCase):
                 contextlib.redirect_stderr(err):
             code = ccjob.main(["run", self.name, "--no-notify", "--", "true"])
         self.assertEqual(code, 3, err.getvalue())
+        self.assertIn("이 이름을 쓰는 중", err.getvalue())  # 띄우는 중인지 멈추는 중인지 모르므로 중립 문구
         self.assertFalse(os.path.exists(self.path(".pid")))
         self.assertFalse(os.path.exists(self.path(".meta")))
 

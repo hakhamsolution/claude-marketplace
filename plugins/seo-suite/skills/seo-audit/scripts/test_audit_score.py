@@ -261,12 +261,21 @@ class AutoRuleTest(unittest.TestCase):
         self.assertEqual(verdict("C-03", make_ctx(subs=mixed)), "UNSET")
         self.assertEqual(verdict("C-03", make_ctx(subs=[])), "UNSET")
 
-    def test_p02(self):
-        self.assertEqual(verdict("P-02", make_ctx()), "PASS")
-        self.assertEqual(verdict("P-02", with_summary(cache_control="cache-control: no-store, no-cache")), "FAIL")
-        self.assertEqual(verdict("P-02", with_summary(cache_control="없음")), "UNSET")
-        self.assertEqual(verdict("P-02", with_summary(cache_control="cache-control: max-age=0")), "UNSET")
-        self.assertEqual(verdict("P-02", redirects_with(1, status="301")), "UNSET")  # BASE/가 리다이렉트
+    def test_p02_is_never_decided_from_main_html_header(self):
+        # checklist P-02: PASS = "정적 콘텐츠에 캐시 허용", FAIL = "no-store, no-cache 전면 적용". collect.sh는 cache_control을
+        # 메인 HTML 응답에서만 얻고 정적 자원(CSS·JS·이미지) 헤더는 수집하지 않는다. HTML만 동적이고 정적 자원은 캐시되는 사이트가
+        # 흔해서, 메인 헤더로 PASS·FAIL을 내면 어느 쪽이든 틀릴 수 있다.
+        self.assertEqual(R.RULES["P-02"].mode, "manual")
+        for raw in ("cache-control: public, max-age=600", "cache-control: no-store, no-cache", "cache-control: no-cache, no-store, must-revalidate",
+                    "cache-control: max-age=0", "cache-control: s-maxage=3600", "없음", ""):
+            r = R.judge_item(ITEMS["P-02"], with_summary(cache_control=raw))
+            self.assertEqual(r["verdict"], "UNSET", raw)
+            self.assertIn("정적 자원", r["todo"][0], raw)
+            self.assertTrue(any("메인 HTML" in t and (raw or "없음") in t for t in r["todo"]), (raw, r["todo"]))  # 수집된 값을 남긴다
+            self.assertEqual(r["measured"]["summary.cache_control"], raw)
+        r = R.judge_item(ITEMS["P-02"], redirects_with(1, status="301"))  # BASE/가 리다이렉트면 그 값이 메인 것인지도 불확실
+        self.assertEqual(r["verdict"], "UNSET")
+        self.assertTrue(any("리다이렉트" in t for t in r["todo"]), r["todo"])
 
     def test_p03_boundaries(self):
         kb = 1024
@@ -326,8 +335,17 @@ class AutoRuleTest(unittest.TestCase):
         self.assertEqual(verdict("A-01", make_ctx(industry=None)), "UNSET")
 
     def test_a05(self):
-        for st, want in (("200", "PASS"), ("404", "FAIL"), ("000", "UNSET"), ("301", "UNSET")):
+        for st, want in (("200", "PASS"), ("404", "FAIL"), ("410", "FAIL"), ("000", "UNSET"), ("301", "UNSET"),
+                         ("403", "UNSET"), ("429", "UNSET"), ("500", "UNSET")):  # "없음" FAIL은 404·410으로 확인됐을 때만
             self.assertEqual(verdict("A-05", with_summary(llms_status=st)), want, st)
+
+    def test_a05_soft_404_site_cannot_confirm_llms_txt(self):
+        # 없는 URL도 200을 돌려주는 사이트(T-03 FAIL ①)에서는 llms.txt가 200이어도 파일이 있다는 증거가 못 된다.
+        r = R.judge_item(ITEMS["A-05"], with_summary(llms_status="200", notfound_status="200"))
+        self.assertEqual(r["verdict"], "UNSET")
+        self.assertIn("soft-404", r["todo"][0])
+        self.assertEqual(verdict("A-05", with_summary(llms_status="200", notfound_status="404")), "PASS")
+        self.assertEqual(verdict("A-05", with_summary(llms_status="404", notfound_status="200")), "FAIL")
 
 
 class SemiManualTest(unittest.TestCase):
@@ -335,7 +353,7 @@ class SemiManualTest(unittest.TestCase):
         cases = (("T-02", make_ctx(subs=[("하위", dict(fixture_json("sub_1.json"), canonical=""))])),
                  ("T-02", make_ctx(subs=[("하위", dict(fixture_json("sub_1.json"), canonical="https://example.test/"))])),
                  ("T-04", with_summary(sitemap_loc_count=0, sitemap_status="404")),
-                 ("T-04", with_summary(sitemap_children=[("https://example.test/a.xml", 0)])),
+                 ("T-04", with_summary(sitemap_loc_count=0, sitemap_status="410")),
                  ("T-05", with_summary(robots_bytes=512001)),
                  ("T-06", with_summary(m_https="000", m_http="200")),
                  ("T-06", with_summary(m_https="200", m_http="301")),
@@ -369,6 +387,25 @@ class SemiManualTest(unittest.TestCase):
         del main["avif_references"]
         r = R.judge_item(ITEMS["P-01"], make_ctx(main=main))
         self.assertEqual((r["verdict"], r["todo"]), ("UNSET", ["측정값 없음: main.avif_references"]))
+
+    def test_t04_missing_sitemap_fails_only_on_404_or_410(self):
+        # checklist FAIL ①은 "없음/404". collect.sh는 -L 없이 요청하고 차단·요청 실패·gz 파일도 <loc> 0개로 센다.
+        for st in ("403", "429", "503", "301", "302", "200", "000", ""):
+            r = R.judge_item(ITEMS["T-04"], with_summary(sitemap_loc_count=0, sitemap_status=st, sitemap_retry_status=""))
+            self.assertEqual(r["verdict"], "UNSET", st)
+            self.assertIn("요청 실패" if st == "000" else "확정할 수 없음", r["todo"][0], st)
+        r = R.judge_item(ITEMS["T-04"], with_summary(sitemap_loc_count=0, sitemap_status="200", sitemap_retry_status=""))
+        self.assertIn("status=200", r["todo"][0])
+        self.assertEqual(verdict("T-04", with_summary(sitemap_loc_count=0, sitemap_status="404", sitemap_retry_status="404")), "FAIL")
+
+    def test_t04_empty_child_sitemap_is_not_confirmed(self):
+        # 하위 사이트맵 <loc> 0개는 요청 실패·시간 초과·gz 압축 파일에서도 0으로 기록된다(collect.sh) → FAIL ④로 확정하지 않는다.
+        child = "https://example.test/post-sitemap.xml"
+        r = R.judge_item(ITEMS["T-04"], with_summary(sitemap_children=[(child, 0), ("https://example.test/b.xml", 12)]))
+        self.assertEqual(r["verdict"], "UNSET")
+        self.assertIn(child, r["todo"][0])
+        self.assertIn("④", r["todo"][0])
+        self.assertTrue(any("②" in t for t in r["todo"]))  # 나머지 확인 사항도 그대로 남는다
 
     def test_semi_gaps_stay_unset(self):
         self.assertEqual(verdict("T-04", with_summary(sitemap_loc_count=0, sitemap_status="000")), "UNSET")

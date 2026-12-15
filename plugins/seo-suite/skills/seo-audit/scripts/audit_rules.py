@@ -150,13 +150,19 @@ def j_t04(ctx, it):
     s = ctx.summary
     status, loc = s.get("sitemap_retry_status") or s["sitemap_status"], s["sitemap_loc_count"]
     empty = [u for u, n in s.get("sitemap_children", []) if n == 0]
+    rest = ["② URL 수(loc_count=%d, collect.sh는 <loc>이 든 줄 수를 셈)가 실제 콘텐츠 페이지의 절반 이상인지" % loc,
+            "③ lastmod 전체 동일 날짜인지 (고유값 %s개, lastmod 개수는 재지 않음)" % s["sitemap_lastmod_unique"],
+            "⑤ 1년 이상 미갱신인지, lastmod가 실제 수정일을 반영하는지 (에이전트 B 결과)"]
+    # collect.sh는 -L 없이 요청하고 <loc> 줄 수를 센다 → 요청 실패·차단(403·5xx)·리다이렉트(3xx)·gz 압축 파일·HTML 응답도 0개로 남는다.
+    # "없음/404"(FAIL ①)는 404·410으로 확인됐을 때만, 빈 하위 사이트맵(FAIL ④)은 0개만으로는 확정하지 않는다.
     return first(
+        (loc == 0 and status in ("404", "410"), res(FAIL, "사이트맵 없음(FAIL 조건 ①): <loc> 0개, status=%s" % status)),
         (loc == 0 and status == "000", unset("사이트맵 요청 실패(status=000) — 다시 수집하거나 직접 확인")),
-        (loc == 0, res(FAIL, "사이트맵 없음(FAIL 조건 ①): <loc> 0개, status=%s" % status)),
-        (empty, res(FAIL, "빈 하위 사이트맵(FAIL 조건 ④, 요청 실패도 0으로 기록됨): " + ", ".join(empty))),
-        unset(["② URL 수(loc_count=%d, collect.sh는 <loc>이 든 줄 수를 셈)가 실제 콘텐츠 페이지의 절반 이상인지" % loc,
-               "③ lastmod 전체 동일 날짜인지 (고유값 %s개, lastmod 개수는 재지 않음)" % s["sitemap_lastmod_unique"],
-               "⑤ 1년 이상 미갱신인지, lastmod가 실제 수정일을 반영하는지 (에이전트 B 결과)"]))
+        (loc == 0, unset("사이트맵 <loc> 0개, status=%s — 404·410이 아니라 '없음'(FAIL 조건 ①)으로 확정할 수 없음. 차단(403·5xx)·리다이렉트(3xx, "
+                         "collect.sh는 -L 없이 요청)·gz 압축 파일·HTML 응답이면 0개로 남는다. 직접 열어 확인" % (status or "없음"))),
+        (empty, unset(["④ 하위 사이트맵 <loc> 0개: %s — 빈 파일이어서 FAIL인지 확정할 수 없음(요청 실패·시간 초과·gz 압축 파일도 0으로 "
+                       "기록됨). 직접 열어 확인" % ", ".join(empty)] + rest)),
+        unset(rest))
 
 
 def j_t05(ctx, it):
@@ -325,15 +331,14 @@ def j_p01(ctx, it):
 
 
 def j_p02(ctx, it):
-    raw = ctx.summary["cache_control"]
-    ds = [d.strip().lower() for d in raw.split(":", 1)[-1].split(",") if d.strip()]
-    ages = [int(d.split("=", 1)[1]) for d in ds if re.match(r"^(max-age|s-maxage)=\d+$", d)]
-    return first(
-        (ctx.base_redirected() is not False, unset(_NOT_MAIN)),
-        (raw in ("", "없음"), unset("Cache-Control 헤더 없음 — PASS(캐시 허용)·FAIL(no-store, no-cache) 어디에도 해당 안 됨")),
-        ("no-store" in ds and "no-cache" in ds, res(FAIL, "no-store, no-cache 적용: %s (메인 HTML 응답 헤더 기준)" % raw)),
-        (ages and max(ages) > 0 and "no-store" not in ds, res(PASS, "캐시 허용: %s (메인 HTML 응답 헤더 기준)" % raw)),
-        unset("Cache-Control: %s — 체크리스트 문구로 정해지지 않음" % raw))
+    """checklist P-02는 정적 콘텐츠(CSS·JS·이미지)의 캐시를 본다. collect.sh의 cache_control은 메인 HTML 응답 헤더라 대상이 다르다.
+    HTML만 no-store, no-cache이고 정적 자원은 캐시되는 사이트(PASS)와 그 반대(FAIL)가 모두 흔해서 메인 헤더로는 확정하지 않는다."""
+    raw = ctx.summary.get("cache_control") or "없음"
+    note = ["수집된 메인 HTML 응답의 Cache-Control: %s" % raw]
+    if ctx.base_redirected() is not False:
+        note.append("그 값이 메인 페이지 것인지도 불확실 — " + _NOT_MAIN)
+    return unset(["대표 정적 자원(CSS·JS·이미지) 1~2개의 Cache-Control을 직접 확인(`curl -sI <자원 URL>`): 캐시를 허용(max-age 등)하면 PASS, "
+                  "정적 자원까지 no-store, no-cache가 전면 적용이면 FAIL. 수집기는 정적 자원 헤더를 받지 않음"] + note)
 
 
 def j_p03(ctx, it):
@@ -397,10 +402,12 @@ def j_a04(ctx, it):
 
 
 def j_a05(ctx, it):
-    st = ctx.summary["llms_status"]
-    return first((st == "200", res(PASS, "llms.txt status=200")),
-                 (st == "000" or st.startswith("3"), unset("llms.txt status=%s — 요청 실패 또는 리다이렉트라 직접 확인" % st)),
-                 res(FAIL, "llms.txt status=%s" % st))
+    st, nf = ctx.summary["llms_status"], ctx.summary["notfound_status"]
+    return first((st == "200" and nf == "200", unset("llms.txt status=200이지만 없는 URL도 200(soft-404, T-03) — 상태코드만으로는 "
+                                                    "llms.txt가 있다고 할 수 없음. 본문이 llms.txt인지 직접 확인")),
+                 (st == "200", res(PASS, "llms.txt status=200")),
+                 (st in ("404", "410"), res(FAIL, "llms.txt status=%s" % st)),
+                 unset("llms.txt status=%s — 404·410이 아니라 '없음'으로 확정할 수 없음(요청 실패·차단·리다이렉트). 직접 확인" % st))
 
 
 def j_l04(ctx, it):
@@ -444,7 +451,7 @@ RULES = {
     # T-04 PASS: 존재 + 실제 콘텐츠 페이지 수와 대략 일치 + lastmod가 실제 수정일 반영
     #      FAIL: ① 없음/404 ② URL 수가 실제 페이지의 절반 미만 ③ lastmod 전체 동일 날짜(가짜 신호) ④ 빈 하위 사이트맵 ⑤ 1년 이상 미갱신
     "T-04": Rule("semi", ("summary.sitemap_status", "summary.sitemap_loc_count", "summary.sitemap_lastmod_unique"),
-                 "loc_count=0(status≠000) FAIL ①; 하위 사이트맵 loc_count=0 FAIL ④; ②③⑤ UNSET", j_t04),
+                 "loc_count=0이고 status 404·410 FAIL ①; loc_count=0인 그 밖의 status·하위 사이트맵 loc_count=0(요청 실패·gz도 0)·②③⑤ UNSET", j_t04),
     # T-05 PASS: 존재, 512,000 bytes 이하, 정상 콘텐츠 미차단, Sitemap 지시어 존재
     #      FAIL: ① 500KB 초과 ② `User-agent: * Disallow: /` (전체 차단) ③ 정상 콘텐츠 경로 차단 ④ 내부 초안·비공개 정보 노출
     "T-05": Rule("semi", ("summary.robots_bytes",), "bytes > 512,000 FAIL ①; ②③④는 robots.txt 본문이 입력에 없어 UNSET", j_t05),
@@ -500,8 +507,8 @@ RULES = {
                  "(webp+avif)=0 AND lazy=0 FAIL 심각; 둘 중 하나만 0 FAIL 주의; 둘 다 있으면 200KB 조건이 남아 UNSET; 이미지 0개 UNSET",
                  j_p01),
     # P-02 PASS: 정적 콘텐츠에 캐시 허용 (max-age 등) | FAIL: `no-store, no-cache` 전면 적용
-    "P-02": Rule("auto", ("summary.cache_control",),
-                 "no-store와 no-cache 둘 다 FAIL; max-age·s-maxage > 0, no-store 없음 PASS; 헤더 없음·그 밖·BASE 리다이렉트 UNSET", j_p02),
+    #      측정 줄은 메인 응답의 cache_control이지만 판정 대상은 정적 콘텐츠라 값을 todo에 싣고 직접 확인으로 넘긴다
+    "P-02": Rule("manual", ("summary.cache_control",), "메인 HTML 헤더는 정적 콘텐츠의 캐시와 대상이 달라 항상 UNSET (값은 todo에 싣는다)", j_p02),
     # P-03 PASS: gzip 전송 100KB 이하 AND CSS+JS 파일 합계 30개 이하 | FAIL: gzip 전송 150KB 초과 또는 원본 HTML 300KB 초과
     "P-03": Rule("auto", ("summary.main_size_bytes", "summary.gzip_transfer_bytes", "main.css_files", "main.js_files"),
                  "원본 > 300KB·gzip > 150KB FAIL; gzip·원본 0(측정 실패)은 PASS 불가라 UNSET; gzip ≤ 100KB·파일 ≤ 30 PASS; 사이 UNSET (1KB=1,024)", j_p03),
@@ -520,7 +527,8 @@ RULES = {
     # A-04 PASS: FAQPage 스키마 또는 명확한 Q&A 섹션 존재
     "A-04": Rule("semi", ("main.jsonld_types",), "PASS 쪽만 기계 확정: FAQPage 있으면 PASS, 없으면 본문 Q&A 확인이 남아 UNSET", j_a04),
     # A-05 PASS: 200 (가산 요소, 없어도 감점은 1점뿐)
-    "A-05": Rule("auto", ("summary.llms_status",), "200 PASS; 000·3xx UNSET; 그 밖 FAIL", j_a05),
+    "A-05": Rule("auto", ("summary.llms_status", "summary.notfound_status"),
+                 "200 PASS(없는 URL도 200이면 UNSET); 404·410 FAIL; 그 밖(000·3xx·403·5xx) UNSET", j_a05),
     # L-01 PASS: 3요소 모두 텍스트 존재 (이미지 안에만 있으면 FAIL)
     "L-01": Rule("manual", (), "상호·주소·전화 값을 알아야 해서 직접 판정", manual()),
     # L-02 PASS: 4개 중 3개 이상 포함 (측정: JSON-LD에 address, telephone, openingHours(또는 openingHoursSpecification), geo)

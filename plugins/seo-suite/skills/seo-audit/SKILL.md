@@ -82,11 +82,12 @@ python3 SKILL_DIR/scripts/audit_score.py --parse "<OUTDIR>/main.json" --sub-dir 
 ```
 - `verdict`: PASS / FAIL / N/A / 측정불가. 부분 점수가 있는 T-08·C-03·A-01은 PARTIAL(부분 PASS)도 쓸 수 있다.
 - `evidence`는 비우지 않는다. 실측 데이터를 인용한다.
+- `severity`(선택)는 체크리스트가 FAIL 조건에서 등급 변경을 적은 항목만 받는다. C-05는 "상호 링크마저 없으면" 주의에서 `"심각"`으로 올리고(`{"C-05": {"verdict": "FAIL", "severity": "심각", "evidence": "…"}}`), O-07·P-01은 `"주의"`로 낮춘다. FAIL 판정에만 붙이고, 안 주면 항목 머리말 등급이다. 다른 항목이나 값은 종료 코드 2로 거절한다.
 - 스크립트가 이미 확정한 판정은 overrides로 뒤집지 않는다(종료 코드 2). 측정값이 틀렸다고 확인한 경우에만 `--allow-override-auto`를 붙이고, 그 근거를 리포트에 적는다.
 
 ③ `--overrides "<OUTDIR>/overrides.json"`를 붙여 다시 돌린다. 종료 코드가 0이 될 때까지 ②~③을 반복한다. `--partial`은 `unset`을 분모에서 뺀 잠정 점수(`provisional: true`)를 내는 중간 확인용이고 리포트에는 쓰지 않는다.
 
-④ 종료 코드 0의 출력을 그대로 쓴다. 점수·등급·상한은 `score`(final, grade, cap), FAIL 목록은 `fail_ids`·`critical_fail_ids`, 심각도는 항목별 `severity`(체크리스트가 FAIL 조건에서 등급을 낮춘다고 적은 O-07·P-01은 낮춘 값), 부록 A 판정표는 같은 명령에 `--format md`를 붙인 출력이다. 점수를 손으로 다시 계산하거나 고치지 않는다.
+④ 종료 코드 0의 출력을 그대로 쓴다. 점수·등급·상한은 `score`(final, grade, cap), FAIL 목록은 `fail_ids`·`critical_fail_ids`, 심각도는 항목별 `severity`(체크리스트가 FAIL 조건에서 등급을 바꾼다고 적은 O-07·P-01·C-05는 바뀐 값), 부록 A 판정표는 같은 명령에 `--format md`를 붙인 출력이다. 점수를 손으로 다시 계산하거나 고치지 않는다.
 
 업종이 병원·클리닉·지역 서비스업이면 L(로컬) 항목을 반드시 포함한다(지역 업종을 `--industry`로 주면 스크립트가 L 항목을 판정 대상으로 둔다). AEO/GEO 세부 기준은 `references/aeo-geo.md`를 참조한다.
 

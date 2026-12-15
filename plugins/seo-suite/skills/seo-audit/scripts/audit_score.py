@@ -14,8 +14,8 @@ import sys
 from collections import namedtuple
 from fractions import Fraction
 
-from audit_rules import (FAIL, INDUSTRY_TABLE, LOCATION_RE, NA, NM, PARTIAL, PASS, RULES, UNSET, Ctx, first,
-                         judge_item)
+from audit_rules import (FAIL, INDUSTRY_TABLE, LOCATION_RE, NA, NM, PARTIAL, PASS, RULES, SEVERITY_CHANGES, UNSET, Ctx,
+                         first, judge_item)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_CHECKLIST = os.path.normpath(os.path.join(HERE, "..", "references", "checklist.md"))
@@ -174,32 +174,44 @@ def parse_summary(text):
 
 
 # ---------------------------------------------------------------- override·점수·출력
-def _check_override(oid, o, rows, partial_ok):
+def _check_override(oid, o, rows, partial_ok, heading):
     v, ev = (o.get("verdict"), o.get("evidence")) if isinstance(o, dict) else (None, None)
+    has_sev = isinstance(o, dict) and "severity" in o
+    sev = o.get("severity") if has_sev else None
+    sev_ok = tuple(SEVERITY_CHANGES.get(oid, ())) + (heading.get(oid),)  # 허용 표의 등급과 머리말 등급(기본값을 적어도 된다)
     return first((oid not in rows, "%s: 체크리스트에 없는 ID" % oid),
                  (not isinstance(o, dict), '%s: {"verdict", "evidence"} 객체가 아님' % oid),
                  (v not in OVERRIDE_VERDICTS, "%s: verdict는 %s 가운데 하나 (받은 값 %r)" % (oid, ", ".join(OVERRIDE_VERDICTS), v)),
                  (v == PARTIAL and oid not in partial_ok, "%s: 부분 점수가 없는 항목이라 PARTIAL을 쓸 수 없음" % oid),
-                 (not isinstance(ev, str) or not ev.strip(), "%s: evidence가 비어 있음 — 판정 근거를 적는다" % oid), None)
+                 (not isinstance(ev, str) or not ev.strip(), "%s: evidence가 비어 있음 — 판정 근거를 적는다" % oid),
+                 (has_sev and oid not in SEVERITY_CHANGES,
+                  "%s: severity를 줄 수 없는 항목 — 체크리스트가 FAIL 조건에서 등급 변경을 적은 %s만 받는다" % (oid, ", ".join(sorted(SEVERITY_CHANGES)))),
+                 (has_sev and sev not in sev_ok, "%s: severity는 %s 가운데 하나 (받은 값 %r)" % (oid, ", ".join(map(str, sev_ok)), sev)),
+                 (has_sev and v != FAIL, "%s: severity는 verdict가 FAIL일 때만 붙인다 (받은 판정 %s)" % (oid, v)), None)
 
 
 def apply_overrides(rows, overrides, items, allow_auto):
     by_id = {r["id"]: r for r in rows}
     partial_ok = {it.id for it in items if it.partial is not None}
+    heading = {it.id: it.severity for it in items}
     errs, warns = [], []
     for oid in sorted(overrides):
-        err = _check_override(oid, overrides[oid], by_id, partial_ok)
+        err = _check_override(oid, overrides[oid], by_id, partial_ok, heading)
         if err:
             errs.append(err)
             continue
         row, verdict, ev = by_id[oid], overrides[oid]["verdict"], overrides[oid]["evidence"].strip()
+        sev = overrides[oid].get("severity", heading[oid])  # 안 주면 머리말 등급. 스크립트가 낮춘 등급(O-07·P-01)은 새 판정에 이어지지 않는다
         if row["verdict"] == UNSET:
-            row.update(verdict=verdict, reason=ev, todo=None, source="override")
-        elif row["verdict"] == verdict:
+            row.update(verdict=verdict, reason=ev, todo=None, source="override", severity=sev)
+        elif row["verdict"] == verdict and ("severity" not in overrides[oid] or sev == row["severity"]):
             warns.append("%s: 스크립트 판정과 같은 override(%s)라 무시함" % (oid, LABEL[verdict]))
         elif allow_auto:
-            row.update(machine_verdict=row["verdict"], machine_reason=row["reason"], verdict=verdict, reason=ev,
-                       todo=None, source="override", overridden=True)
+            row.update(machine_verdict=row["verdict"], machine_reason=row["reason"], machine_severity=row["severity"],
+                       verdict=verdict, reason=ev, todo=None, source="override", overridden=True, severity=sev)
+        elif row["verdict"] == verdict:
+            errs.append("%s: 스크립트가 확정한 severity(%s)를 %s로 바꾸려 함 — 측정값을 다시 확인하거나 --allow-override-auto를 붙인다"
+                        % (oid, row["severity"], sev))
         else:
             errs.append("%s: 스크립트가 %s로 확정한 판정을 %s로 바꾸려 함 — 측정값을 다시 확인하거나 --allow-override-auto를 붙인다"
                         % (oid, LABEL[row["verdict"]], LABEL[verdict]))
@@ -318,7 +330,8 @@ def build_parser():
     p.add_argument("--sub", nargs="+", action="extend", metavar="SUB_JSON", help="하위 페이지 parse.py 출력 JSON들")
     p.add_argument("--sub-dir", metavar="DIR", help="DIR 안의 sub_<번호>.json을 번호순으로 읽어 --sub 뒤에 붙인다")
     p.add_argument("--industry", help="aeo-geo.md 업종표의 업종명: " + ", ".join(INDUSTRY_TABLE))
-    p.add_argument("--overrides", help='직접 판정 JSON: {"T-07": {"verdict": "PASS", "evidence": "근거"}}')
+    p.add_argument("--overrides", help='직접 판정 JSON: {"T-07": {"verdict": "PASS", "evidence": "근거"}}. '
+                   '선택 "severity"는 FAIL 판정의 %s에만(체크리스트가 FAIL 조건에서 등급 변경을 적은 항목)' % ", ".join(sorted(SEVERITY_CHANGES)))
     p.add_argument("--allow-override-auto", action="store_true", help="스크립트가 확정한 판정도 overrides로 바꾸게 허용 (출력에 overridden: true)")
     p.add_argument("--partial", action="store_true", help="UNSET을 분모에서 빼고 잠정 점수(provisional) 계산")
     p.add_argument("--format", choices=("json", "md"), default="json", help="md = 리포트 부록 A 판정표")

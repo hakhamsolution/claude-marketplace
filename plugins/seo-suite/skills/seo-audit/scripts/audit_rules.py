@@ -12,7 +12,13 @@ from fractions import Fraction
 PASS, FAIL, PARTIAL, NA, NM, UNSET = "PASS", "FAIL", "PARTIAL", "N/A", "측정불가", "UNSET"
 LOCAL_AREA = "L"   # L 머리말: "병원·클리닉·매장 등 지역 업종만 — 아니면 전체 N/A, 배점 제외"
 KB = 1024          # T-05가 "500KB 초과"와 "512,000 bytes 이하"를 같은 경계로 쓴다 → 1KB = 1,024바이트
-SEV_NOTICE = "주의"  # O-07("50~80% (주의로 강등)")·P-01("둘 중 하나만 0 (주의)")이 FAIL 조건에서 직접 부르는 등급
+SEV_NOTICE, SEV_SERIOUS = "주의", "심각"
+# checklist.md가 FAIL 조건에서 항목 머리말과 다른 등급을 적은 항목과 그 등급. overrides의 severity는 여기 있는 항목·등급만 받는다.
+# O-07 "50~80% (주의로 강등)", P-01 "둘 중 하나만 0 (주의)"는 스크립트가 직접 내고, C-05 "상호 링크마저 없으면 심각으로 승격"은
+# manual 항목이라 사람이 overrides로 낸다. L-03 "타 업체 링크 발견 시 치명 이슈로 별도 보고"는 등급 변경이 아니라 별도 보고라 뺐다
+# (타 업체 계정 연결은 [치명] S-04가 받고, L-03을 치명으로 올리면 체크리스트에 없는 치명 FAIL 상한이 걸린다).
+# 표의 등급은 모두 치명이 아니다 — 배점 규칙 3의 치명 FAIL 수는 항목 머리말 등급으로 센다.
+SEVERITY_CHANGES = {"O-07": (SEV_NOTICE,), "P-01": (SEV_NOTICE,), "C-05": (SEV_SERIOUS,)}
 MISSING = object()
 LOCATION_RE = re.compile(r"^location:\s*(\S+)", re.I)  # summary.txt의 location 헤더 (audit_score.parse_summary도 쓴다)
 
@@ -337,6 +343,8 @@ def j_p03(ctx, it):
         (raw > 300 * KB, res(FAIL, "원본 HTML %s바이트 > 300KB" % _n(raw))),
         (ctx.base_redirected() is not False, unset(_NOT_MAIN)),
         (gz > 150 * KB, res(FAIL, "gzip 전송 %s바이트 > 150KB" % _n(gz))),
+        (gz == 0 or raw == 0, unset("gzip_transfer_bytes=%s, main_size_bytes=%s — 0은 측정 실패(collect.sh는 본문을 받지 못하면 0을 "
+                                    "기록): PASS 조건(전송 100KB 이하)을 확인할 수 없음. 다시 수집하거나 직접 확인" % (_n(gz), _n(raw)))),
         (gz <= 100 * KB and files <= 30, res(PASS, "gzip 전송 %s바이트, CSS+JS %d개" % (_n(gz), files))),
         unset("gzip 전송 %s바이트, CSS+JS %d개 — PASS(100KB 이하·30개 이하)와 FAIL(150KB 초과) 사이" % (_n(gz), files)))
 
@@ -347,7 +355,8 @@ def j_p04(ctx, it):
     lacks = ["압축 미작동(전송 %s ≥ 원본 %s바이트)" % (_n(gz), _n(raw))] * (gz >= raw) + ["HTTP/%s" % ver] * (version < 2)
     return first(
         (ctx.base_redirected() is not False, unset(_NOT_MAIN)),
-        (gz == 0 or version == 0, unset("gzip_transfer_bytes=%s, http_version=%s — 측정 실패" % (gz, ver or "없음"))),
+        (gz == 0 or raw == 0 or version == 0,
+         unset("gzip_transfer_bytes=%s, main_size_bytes=%s, http_version=%s — 측정 실패" % (gz, raw, ver or "없음"))),
         (lacks, res(FAIL, ", ".join(lacks))),
         res(PASS, "압축 작동(전송 %s < 원본 %s바이트), HTTP/%s" % (_n(gz), _n(raw), ver)))
 
@@ -495,10 +504,10 @@ RULES = {
                  "no-store와 no-cache 둘 다 FAIL; max-age·s-maxage > 0, no-store 없음 PASS; 헤더 없음·그 밖·BASE 리다이렉트 UNSET", j_p02),
     # P-03 PASS: gzip 전송 100KB 이하 AND CSS+JS 파일 합계 30개 이하 | FAIL: gzip 전송 150KB 초과 또는 원본 HTML 300KB 초과
     "P-03": Rule("auto", ("summary.main_size_bytes", "summary.gzip_transfer_bytes", "main.css_files", "main.js_files"),
-                 "원본 > 300KB·gzip > 150KB FAIL; gzip ≤ 100KB·파일 ≤ 30 PASS; 사이 UNSET (1KB=1,024)", j_p03),
+                 "원본 > 300KB·gzip > 150KB FAIL; gzip·원본 0(측정 실패)은 PASS 불가라 UNSET; gzip ≤ 100KB·파일 ≤ 30 PASS; 사이 UNSET (1KB=1,024)", j_p03),
     # P-04 PASS: gzip/brotli 작동 + HTTP/2 이상 | (FAIL 조건 줄 없음)
     "P-04": Rule("auto", ("summary.gzip_transfer_bytes", "summary.main_size_bytes", "summary.http_version"),
-                 "gzip < 원본 AND HTTP ≥ 2 PASS; 아니면 FAIL; 측정 실패·BASE 리다이렉트 UNSET", j_p04),
+                 "gzip < 원본 AND HTTP ≥ 2 PASS; 아니면 FAIL; 측정 실패(gzip·원본·http_version 0)·BASE 리다이렉트 UNSET", j_p04),
     # P-05 PASS: viewport 존재 + 확대 차단 없음 | FAIL: `maximum-scale=1` 또는 `user-scalable=no`
     "P-05": Rule("auto", ("main.viewport", "main.viewport_blocks_zoom"), "확대 차단 FAIL; viewport 있음 PASS; 없음 UNSET", j_p05),
     # A-01 PASS: 업종 필수 스키마 존재 (aeo-geo.md의 업종표 기준) | 부분(2점): Organization/WebSite만 존재 | FAIL: jsonld_block_count=0

@@ -277,11 +277,34 @@ class AutoRuleTest(unittest.TestCase):
             ctx.summary.update(gzip_transfer_bytes=gz, main_size_bytes=raw)
             self.assertEqual(verdict("P-03", ctx), want, (gz, raw, files))
 
+    def _p03(self, gz, raw, **main_patch):
+        ctx = make_ctx(main=dict(fixture_json("main_pass.json"), **main_patch))
+        ctx.summary.update(gzip_transfer_bytes=gz, main_size_bytes=raw)
+        return R.judge_item(ITEMS["P-03"], ctx)
+
+    def test_p03_zero_measurement_never_passes(self):
+        # collect.sh는 압축 전송 요청이 본문을 받기 전에 실패하면 gzip_transfer_bytes=0을, 메인 수집이 실패하면
+        # size_bytes=0을 쓴다. 0을 "100KB 이하"로 읽어 PASS(2점)를 주면 안 된다. PASS는 실측값이 있을 때만.
+        for gz, raw in ((0, 85000), (21000, 0), (0, 0)):
+            r = self._p03(gz, raw)
+            self.assertEqual(r["verdict"], "UNSET", (gz, raw))
+            self.assertIn("측정 실패", r["todo"][0], (gz, raw))
+        self.assertEqual(self._p03(21000, 85000)["verdict"], "PASS")
+
+    def test_p03_fail_needs_no_transfer_measurement(self):
+        # FAIL 조건은 값 하나로 확정된다. 다른 쪽이 측정 실패(0)여도 FAIL은 그대로다 — 측정 실패는 PASS만 막는다.
+        self.assertEqual(self._p03(0, 300 * 1024 + 1)["verdict"], "FAIL")
+        self.assertEqual(self._p03(150 * 1024 + 1, 0)["verdict"], "FAIL")
+
     def test_p04(self):
         self.assertEqual(verdict("P-04", make_ctx()), "PASS")
         self.assertEqual(verdict("P-04", with_summary(gzip_transfer_bytes=85000)), "FAIL")
         self.assertEqual(verdict("P-04", with_summary(http_version="1.1")), "FAIL")
         self.assertEqual(verdict("P-04", with_summary(gzip_transfer_bytes=0)), "UNSET")
+
+    def test_p04_zero_original_size_is_measurement_failure(self):
+        # 원본 크기 0(메인 수집 실패)을 "전송 ≥ 원본 → 압축 미작동"으로 읽어 FAIL을 내면 안 된다. gzip=0과 같은 측정 실패다.
+        self.assertEqual(verdict("P-04", with_summary(main_size_bytes=0)), "UNSET")
 
     def test_p05(self):
         self.assertEqual(verdict("P-05", make_ctx()), "PASS")
@@ -415,6 +438,105 @@ class SeverityFieldTest(unittest.TestCase):
         _, out, _ = run_cli(*BASE_ARGS)
         row = next(r for r in json.loads(out)["items"] if r["id"] == "O-07")
         self.assertEqual((row["verdict"], row["severity"]), ("PASS", "심각"))
+
+
+class SeverityOverrideTest(unittest.TestCase):
+    """overrides의 선택 필드 severity: checklist.md가 FAIL 조건에서 등급 변경을 적은 항목(O-07·P-01·C-05)만 받는다."""
+
+    # checklist.md가 머리말과 다른 등급을 적은 항목 가운데 허용 표에 넣지 않은 것.
+    # L-03 "타 업체 링크 발견 시 치명 이슈로 별도 보고"는 등급 변경이 아니라 별도 보고다. 타 업체 계정 연결은 [치명] S-04가
+    # 따로 받는다. 치명으로 올리면 치명 FAIL 상한(60·45점)이 걸리는데 체크리스트가 L-03에 그 효과를 정하지 않았다.
+    NOT_ALLOWED = {"L-03"}
+
+    def _run(self, overrides, *extra):
+        tmp = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8")
+        json.dump(overrides, tmp, ensure_ascii=False)
+        tmp.close()
+        self.addCleanup(os.unlink, tmp.name)
+        code, out, err = run_cli(*(BASE_ARGS + ("--overrides", tmp.name) + extra))
+        return code, (json.loads(out) if out.strip() else None), err
+
+    @staticmethod
+    def _row(out, item_id):
+        return next(r for r in out["items"] if r["id"] == item_id)
+
+    def test_c05_escalation_reaches_output(self):
+        entry = {"verdict": "FAIL", "evidence": "blog. 서브도메인이고 상호 링크 없음 (에이전트 A)"}
+        code, out, _ = self._run({"C-05": dict(entry, severity="심각")})
+        row = self._row(out, "C-05")
+        self.assertEqual((code, row["verdict"], row["severity"], row["source"]), (3, "FAIL", "심각", "override"))
+        self.assertNotIn("C-05", out["critical_fail_ids"])
+        _, out, _ = self._run({"C-05": entry})  # severity를 안 주면 머리말 등급 그대로
+        self.assertEqual(self._row(out, "C-05")["severity"], "주의")
+        _, out, _ = self._run({"C-05": dict(entry, severity="주의")})  # 머리말 등급을 적어도 된다
+        self.assertEqual(self._row(out, "C-05")["severity"], "주의")
+
+    def test_invalid_severity_is_rejected(self):
+        ev = "근거"
+        cases = (("T-07", {"verdict": "FAIL", "severity": "심각", "evidence": ev}),   # 허용 표에 없는 항목
+                 ("L-03", {"verdict": "FAIL", "severity": "치명", "evidence": ev}),   # 허용 표에서 뺀 항목
+                 ("C-05", {"verdict": "FAIL", "severity": "치명", "evidence": ev}),   # 표에 없는 등급
+                 ("C-05", {"verdict": "FAIL", "severity": "경미", "evidence": ev}),
+                 ("C-05", {"verdict": "FAIL", "severity": "중요", "evidence": ev}),   # 등급 집합 밖
+                 ("C-05", {"verdict": "FAIL", "severity": None, "evidence": ev}),
+                 ("C-05", {"verdict": "FAIL", "severity": ["심각"], "evidence": ev}),
+                 ("C-05", {"verdict": "PASS", "severity": "심각", "evidence": ev}))    # FAIL이 아닌 판정
+        for oid, entry in cases:
+            code, out, err = self._run({oid: entry})
+            self.assertEqual(code, 2, (oid, entry))
+            self.assertIsNone(out, (oid, entry))
+            self.assertIn(oid, err)
+            self.assertIn("severity", err)
+
+    def test_flip_auto_verdict_with_downgrade(self):
+        flip = {"O-07": {"verdict": "FAIL", "severity": "주의", "evidence": "실측 alt 6/10"}}
+        code, out, _ = self._run(flip, "--allow-override-auto")
+        row = self._row(out, "O-07")
+        self.assertEqual((code, row["verdict"], row["severity"], row["machine_verdict"], row["machine_severity"]),
+                         (3, "FAIL", "주의", "PASS", "심각"))
+
+    def test_same_verdict_with_different_severity_is_not_silently_ignored(self):
+        def rows():
+            return [R.judge_item(ITEMS["O-07"], with_main(img_total=10, img_meaningful_alt=6))]  # FAIL, 주의
+        escalate = {"O-07": {"verdict": "FAIL", "severity": "심각", "evidence": "실측 alt 3/10"}}
+        with self.assertRaises(A.InputError) as ctx:
+            A.apply_overrides(rows(), escalate, CL.items, False)
+        self.assertIn("--allow-override-auto", str(ctx.exception))
+        done = rows()
+        A.apply_overrides(done, escalate, CL.items, True)
+        self.assertEqual((done[0]["verdict"], done[0]["severity"], done[0]["overridden"]), ("FAIL", "심각", True))
+        same = rows()  # severity가 없거나 같으면 예전처럼 경고만
+        warns = A.apply_overrides(same, {"O-07": {"verdict": "FAIL", "evidence": "확인"}}, CL.items, False)
+        self.assertEqual((same[0]["severity"], same[0]["source"], len(warns)), ("주의", "script", 1))
+
+    def test_table_matches_checklist_wording(self):
+        with open(A.DEFAULT_CHECKLIST, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+        mentioned, cur, heading, found = {}, None, {}, {}
+        for line in lines:
+            m = A._ITEM_RE.match(line)
+            if m:
+                cur = "%s-%s" % (m.group(1), m.group(2))
+                heading[cur], found[cur] = m.group(4), set()
+            elif cur and not line.strip():
+                cur = None
+            elif cur:
+                found[cur] |= set(re.findall(r"치명|심각|주의|경미", line))
+        for iid, words in found.items():
+            if words - {heading[iid]}:
+                mentioned[iid] = words - {heading[iid]}
+        self.assertEqual(set(R.SEVERITY_CHANGES) | self.NOT_ALLOWED, set(mentioned))
+        self.assertFalse(set(R.SEVERITY_CHANGES) & self.NOT_ALLOWED)
+        for iid, targets in R.SEVERITY_CHANGES.items():
+            self.assertEqual(set(targets), mentioned[iid], iid)
+
+    def test_table_stays_inside_non_critical_levels(self):
+        # 치명 상한(배점 규칙 3)은 항목 머리말 등급으로 센다. 표의 변경이 치명 경계를 넘지 않으면 override의 severity가
+        # 점수·critical_fail_ids에 영향을 주지 않는다. 치명으로 바꾸는 항목을 표에 넣으려면 집계부터 고친다.
+        for iid, targets in R.SEVERITY_CHANGES.items():
+            self.assertNotEqual(ITEMS[iid].severity, "치명", iid)
+            self.assertNotIn("치명", targets, iid)
+            self.assertTrue(set(targets) <= {it.severity for it in CL.items}, iid)
 
 
 def rows_for(verdicts, local=True):

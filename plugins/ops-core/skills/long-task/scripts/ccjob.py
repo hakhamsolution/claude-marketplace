@@ -15,11 +15,13 @@
 run 은 cmux 안($CMUX_WORKSPACE_ID 가 있고 PATH 에 cmux 가 있음)이면 .exit 를 쓴 뒤 cmux notify 로
 완료를 알린다(--no-notify 로 끈다). stop --kill 로 감독자가 함께 죽으면 알림은 가지 않는다.
 종료 코드: status·wait 0 성공 1 실패 2 실행 중(wait 는 시간 초과) 3 비정상 종료 4 작업 없음.
-status --all 1 실패·비정상 있음 2 실행 중 있음 0 그 밖. run 3 같은 이름 실행 중(동시에 띄우는 중 포함).
+status --all 1 실패·비정상 있음 2 실행 중 있음 0 그 밖. run 3 같은 이름 실행 중(동시에 띄우는 중 포함),
+1 감독자가 세션 우두머리가 됐다는 신호를 못 보내 띄우지 못함(기록을 남기지 않는다).
 tail 4 로그 없음. stop 0 그룹 종료·할 일 없음 1 프로세스 남음 4 작업 없음, 3 시작 시각·그룹을 확인하지
 못해 거절(신호를 보내기 전에 시작 시각 대조가 성공해야 한다). --remote 5 SSH 실패.
 인자 오류는 2. 작업 폴더는 내 소유·그룹과 다른 사용자 쓰기 불가·심링크 아님이어야 하고, 아니면
 (또는 로그·잠금 자리에 심링크가 있으면) 종료 6. run 은 없으면 0700 으로 만든다. 만드는 파일은 모두 0600.
+프로세스 그룹에 좀비만 남았으면 끝난 것으로 본다(ps 로 상태를 읽고, ps 를 못 쓰면 남아 있다고 본다).
 원격 서버 호환을 위해 파이썬 3.6 문법과 표준 라이브러리만 쓴다.
 """
 import argparse
@@ -29,6 +31,7 @@ import io
 import json
 import os
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -49,8 +52,13 @@ STOP_GRACE = 10.0
 NOTIFY_TIMEOUT = 10
 KILL_GRACE = 5.0
 LOCK_WAIT = 5.0  # 같은 이름을 동시에 띄울 때 이름별 잠금을 기다리는 시간(초)
+# 감독자가 세션 우두머리가 됐다는 신호를 기다리는 시간(초). setsid 는 마이크로초 일이라 이 시간을 넘기면
+# 자식이 멈췄다고 본다. 부모는 신호를 읽을 때까지 이름 잠금을 쥐므로 LOCK_WAIT 와 같게 둬서, 뒤따르는
+# 제출이 한 번은 기다릴 수 있게 한다.
+READY_WAIT = 5.0
 START_SLACK = 2  # ps lstart 는 초 단위로 잘린다
 REFUSED = 6  # 작업 폴더나 로그 자리가 안전하지 않다
+LAUNCH_FAILED = 1  # 감독자가 준비 신호를 보내지 못해 작업을 띄우지 못했다
 EXIT_BY_STATE = {"done_ok": 0, "done_fail": 1, "running": 2, "dead": 3, "missing": 4}
 LABEL = {"done_ok": "완료", "done_fail": "실패", "running": "실행 중",
          "dead": "비정상 종료", "missing": "없음"}
@@ -185,26 +193,58 @@ def pid_exists(pid):
     return _probe(os.kill, pid)
 
 
-def group_alive(pgid):
-    return _probe(os.killpg, pgid)
+def ps_run(args):
+    """ps 를 LC_ALL=C 와 5초 제한으로 돌려 출력 줄들을 낸다. 못 돌렸거나 실패하면 None."""
+    env = dict(os.environ, LC_ALL="C", LANG="C")
+    try:
+        out = subprocess.run(["ps"] + args, env=env, timeout=5, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, universal_newlines=True)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout.splitlines() if out.returncode == 0 else None
 
 
 def ps_start(pid):
     """ps 가 알려 주는 프로세스 시작 시각(초). 알 수 없으면 None."""
-    env = dict(os.environ, LC_ALL="C", LANG="C")
-    try:
-        out = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], env=env, timeout=5,
-                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                             universal_newlines=True)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    text = " ".join(out.stdout.split())
-    if out.returncode != 0 or not text:
+    lines = ps_run(["-o", "lstart=", "-p", str(pid)])
+    text = " ".join(" ".join(lines).split()) if lines else ""
+    if not text:
         return None
     try:
         return time.mktime(time.strptime(text, "%a %b %d %H:%M:%S %Y"))
     except (ValueError, OverflowError):
         return None
+
+
+def is_zombie(pid):
+    """ps 로 읽은 상태가 좀비(Z)인가. 못 읽으면 False."""
+    lines = ps_run(["-o", "stat=", "-p", str(pid)])
+    words = " ".join(lines).split() if lines else []
+    return bool(words) and words[0].startswith("Z")
+
+
+def group_states(pgid):
+    """pgid 그룹 구성원의 ps 상태 글자들. ps 를 못 쓰거나 구성원이 하나도 안 보이면 None."""
+    lines = ps_run(["-A", "-o", "pgid=", "-o", "stat="])
+    states = []
+    for line in lines or []:
+        words = line.split()
+        if len(words) == 2 and words[0] == str(pgid):
+            states.append(words[1])
+    return states or None
+
+
+def group_alive(pgid):
+    """pgid 그룹에 살아 있는 프로세스가 있는가. 구성원이 전부 좀비면 끝난 것으로 본다.
+
+    좀비는 부모가 wait 해야 사라진다. PID 1 이 고아를 거두지 않는 컨테이너에서는 감독자가 좀비로 남고,
+    killpg(0) 은 좀비에도 성공하거나(리눅스) EPERM 이다(macOS). 그래서 구성원 상태를 ps 로 읽는다.
+    ps 를 못 쓰면 killpg 결과만 믿는다(남아 있다고 본다).
+    """
+    if not _probe(os.killpg, pgid):
+        return False
+    states = group_states(pgid)
+    return states is None or any(not state.startswith("Z") for state in states)
 
 
 def session_ok(pid, meta):
@@ -223,10 +263,11 @@ def check_pid(pid, meta):
     """(살아 있는 이 작업의 프로세스인가, pid_check) 를 낸다.
 
     pid_check 는 시작 시각을 대조했으면 True, 못 했으면 False, 필요 없었으면 None.
+    프로세스가 좀비이고 그 그룹에 살아 있는 구성원도 없으면 끝난 것이다(거두어지지 않았을 뿐이다).
     .meta 시각은 fork 직후에 적으므로 진짜 감독자는 그 시각 직전에 시작했다.
     그보다 몇 초 앞서 시작했으면 엉뚱한 PID, 뒤에 시작했으면 PID 재사용이다.
     """
-    if not pid_exists(pid):
+    if not pid_exists(pid) or (is_zombie(pid) and not group_alive(pid)):
         return False, None
     started = meta.get("started_ts") if meta else None
     proc = ps_start(pid) if isinstance(started, (int, float)) else None
@@ -417,8 +458,12 @@ def send_notify(cmux, name, code, seconds):
         pass
 
 
-def supervise(name, argv, cwd, log_fd, cmux):
+def supervise(name, argv, cwd, log_fd, cmux, ready_fd):
     """감독자(fork 한 자식): 새 세션을 열고 명령을 기다린 뒤 .exit 를 쓴다. 돌아오지 않는다.
+
+    세션 우두머리가 된 직후 ready_fd 로 한 바이트를 보내고 닫는다. 부모는 그것을 읽은 뒤에야
+    .pid·.meta 를 적고 이름 잠금을 푼다. 그 전에는 다른 실행이 이 PID 를 세션 우두머리가 아닌
+    남의 프로세스로 볼 수 있기 때문이다. ready_fd 는 명령에 물려주지 않는다.
 
     SIGTERM 은 처리기를 달아 넘긴다. stop 이 그룹에 SIGTERM 을 보내도 감독자는 남아
     명령의 종료 코드(128+15)를 적는다. 처리기는 exec 때 기본값으로 돌아간다.
@@ -427,9 +472,11 @@ def supervise(name, argv, cwd, log_fd, cmux):
     begun = time.monotonic()
     try:
         signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, lambda signum, frame: None)  # 준비 신호 뒤 stop 이 와도 살아 있도록 먼저
         os.setsid()
+        os.write(ready_fd, b"1")
+        os.close(ready_fd)
         redirect_stdio(log_fd)
-        signal.signal(signal.SIGTERM, lambda signum, frame: None)
         child = os.fork()
         if child == 0:
             exec_command(argv, cwd)
@@ -520,6 +567,65 @@ def cmd_run(ns):
         os.close(lock_fd)
 
 
+def wait_ready(fd, seconds):
+    """감독자의 준비 신호를 기다린다. 신호를 받으면 "ready", 신호 없이 파이프가 닫히면 "closed", 시간 초과면 "timeout"."""
+    deadline = time.monotonic() + seconds
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return "timeout"
+        readable, _, _ = select.select([fd], [], [], left)
+        if readable:
+            return "ready" if os.read(fd, 1) else "closed"
+
+
+def abort_supervisor(pid):
+    """띄우지 못한 감독자를 죽이고 거둔다. 우리가 아직 거두지 않은 자식이라 PID 가 재사용될 수 없다."""
+    for send in (os.killpg, os.kill):  # 세션 우두머리가 됐다면 그룹째, 아니면 자식만
+        try:
+            send(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    deadline = time.monotonic() + KILL_GRACE
+    while time.monotonic() < deadline:
+        try:
+            done, _ = os.waitpid(pid, os.WNOHANG)
+        except OSError:
+            return
+        if done:
+            return
+        time.sleep(0.05)
+
+
+def spawn_supervisor(name, argv, cwd, log_fd, cmux, lock_fd):
+    """감독자를 fork 하고, 세션 우두머리가 됐다는 신호를 읽은 뒤 (pid, 시작 시각, None) 을 낸다.
+
+    신호 없이 끝났거나 READY_WAIT 안에 신호가 없으면 감독자를 정리하고 (None, None, 이유) 를 낸다.
+    시작 시각은 fork 직후에 적는다. 신호를 기다린 시간이 ps 의 시작 시각 대조(START_SLACK)에 섞이면 안 된다.
+    """
+    ready_r, ready_w = os.pipe()
+    try:
+        pid = os.fork()
+    except OSError:
+        os.close(ready_r)
+        os.close(ready_w)
+        raise
+    if pid == 0:
+        os.close(lock_fd)  # 감독자와 명령이 잠금을 물려받으면 작업이 끝날 때까지 같은 이름을 못 띄운다
+        os.close(ready_r)
+        supervise(name, argv, cwd, log_fd, cmux, ready_w)
+    os.close(ready_w)  # 부모가 쥐고 있으면 자식이 죽어도 EOF 가 오지 않는다
+    started = time.time()
+    result = wait_ready(ready_r, READY_WAIT)
+    os.close(ready_r)
+    if result == "ready":
+        return pid, started, None
+    abort_supervisor(pid)
+    if result == "closed":
+        return None, None, "감독자가 준비 신호를 보내기 전에 끝났다"
+    return None, None, "감독자가 {:g}초 안에 준비 신호를 보내지 않아 정리했다".format(READY_WAIT)
+
+
 def launch_job(ns, argv, cwd, lock_fd):
     """이름별 잠금을 쥔 채로 부른다. 실행 중 확인부터 .pid·.meta 기록까지가 이 잠금 안이다."""
     info = job_info(ns.name)
@@ -538,12 +644,13 @@ def launch_job(ns, argv, cwd, lock_fd):
     cmux = notify_target(ns.no_notify)
     sys.stdout.flush()
     sys.stderr.flush()
-    pid = os.fork()
-    if pid == 0:
-        os.close(lock_fd)  # 감독자와 명령이 잠금을 물려받으면 작업이 끝날 때까지 같은 이름을 못 띄운다
-        supervise(ns.name, argv, cwd, log_fd, cmux)
+    pid, started, problem = spawn_supervisor(ns.name, argv, cwd, log_fd, cmux, lock_fd)
     os.close(log_fd)
-    meta = make_meta(cwd, ns.cmd, ns.sh, time.time(), cmux is not None)
+    if problem:
+        remove_quietly(log)  # 방금 비운 빈 로그다. 기록을 남기지 않아 status 는 "없음"이 된다
+        say("작업을 띄우지 못했다: {} ({}).".format(ns.name, problem))
+        return LAUNCH_FAILED
+    meta = make_meta(cwd, ns.cmd, ns.sh, started, cmux is not None)
     write_atomic(job_path(ns.name, ".meta"), json.dumps(meta, ensure_ascii=False) + "\n")
     write_atomic(job_path(ns.name, ".pid"), "{}\n".format(pid))
     print(json.dumps({"job": ns.name, "pid": pid, "log": log, "started": meta["started"],

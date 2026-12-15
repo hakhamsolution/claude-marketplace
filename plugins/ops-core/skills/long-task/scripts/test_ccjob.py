@@ -28,6 +28,7 @@ import ccjob  # noqa: E402
 
 SCRIPT = os.path.join(HERE, "ccjob.py")
 LONG = ["sleep", "30"]
+LAUNCH_FAILED = 1  # run 이 감독자 시동 실패로 끝날 때의 종료 코드
 PIPE = subprocess.PIPE
 DEVNULL = subprocess.DEVNULL
 
@@ -60,6 +61,37 @@ print("held", flush=True)
 time.sleep(60)
 """
 
+# 감독자(fork 한 자식)가 세션 우두머리가 되기 전에 멈추거나 죽게 하는 일꾼. 운영 코드에 시험용 훅을 두지 않고
+# 이 프로세스 안에서 ccjob.supervise 를 바꿔 끼운다. 자식은 먼저 marker 에 자기 PID 를 적는다.
+# mode: die 면 즉시 종료, 숫자면 그 초만큼 멈춘 뒤 진짜 감독자를 부른다.
+STALL_WORKER = """
+import os, sys, time
+sys.path.insert(0, sys.argv[1])
+import ccjob
+mode, marker, name, ready_wait = sys.argv[2:6]
+real = ccjob.supervise
+
+def stalled(*args):
+    with open(marker, "w") as f:
+        f.write(str(os.getpid()))
+    if mode == "die":
+        os._exit(0)
+    time.sleep(float(mode))
+    real(*args)
+
+ccjob.supervise = stalled
+ccjob.READY_WAIT = float(ready_wait)
+sys.exit(ccjob.main(["run", name, "--no-notify", "--", "sleep", "20"]))
+"""
+
+# 좀비 그룹: 우두머리가 sleep 하나를 남기고 끝난다. 시험이 wait 하지 않으므로 우두머리는 좀비로 남는다.
+LEADER_WITH_MEMBER = """
+import subprocess
+p = subprocess.Popen(["sleep", "30"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL)
+print(p.pid, flush=True)
+"""
+
 
 class JobsDirCase(unittest.TestCase):
     """임시 작업 폴더와, 테스트가 띄운 프로세스의 뒷정리를 맡는 바탕 클래스."""
@@ -74,6 +106,7 @@ class JobsDirCase(unittest.TestCase):
         os.environ.pop("CMUX_WORKSPACE_ID", None)
         self.assertNotEqual(ccjob.jobs_dir(), ccjob.DEFAULT_DIR)
         self.groups = []    # (그룹 우두머리 pid, 명령줄에 있어야 할 이름)
+        self.loose = []     # (pid, 명령줄에 있어야 할 글자): 그룹이 아닌 낱개 프로세스
         self.children = []  # 테스트가 직접 띄운 Popen
         self.addCleanup(shutil.rmtree, self.dir, True)
         self.addCleanup(shutil.rmtree, self.aux, True)
@@ -84,6 +117,12 @@ class JobsDirCase(unittest.TestCase):
             if self.cmdline_has(pid, token):  # 이미 끝나 PID 가 재사용됐다면 건드리지 않는다
                 try:
                     os.killpg(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+        for pid, token in self.loose:
+            if self.cmdline_has(pid, token):
+                try:
+                    os.kill(pid, signal.SIGKILL)
                 except OSError:
                     pass
         for child in self.children:
@@ -105,12 +144,48 @@ class JobsDirCase(unittest.TestCase):
         return subprocess.run([sys.executable, SCRIPT] + list(args), stdout=PIPE, stderr=PIPE,
                               universal_newlines=True, timeout=60)
 
+    def track(self, out):
+        """run 이 찍은 JSON 한 줄의 pid 를 뒷정리 대상에 올린다. 아무것도 안 찍었으면 None."""
+        lines = out.splitlines()
+        if not lines:
+            return None
+        pid = json.loads(lines[0])["pid"]
+        self.groups.append((pid, self.name))
+        return pid
+
     def launch(self, name, *cmd):
         proc = self.cli("run", name, "--no-notify", "--", *cmd)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        pid = json.loads(proc.stdout.splitlines()[0])["pid"]
-        self.groups.append((pid, self.name))
-        return pid
+        return self.track(proc.stdout)
+
+    def wait_zombie(self, pid):
+        deadline = time.monotonic() + 10
+        while True:
+            out = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], stdout=PIPE,
+                                 stderr=DEVNULL, universal_newlines=True).stdout
+            if out.strip().startswith("Z"):
+                return
+            self.assertLess(time.monotonic(), deadline, "프로세스 {} 가 좀비가 되지 않았다".format(pid))
+            time.sleep(0.02)
+
+    def spawn_zombie_leader(self):
+        """자기 그룹의 우두머리로 떠서 곧 끝나고 아무도 wait 하지 않는 프로세스. 그룹에 좀비만 남는다."""
+        child = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True,
+                                 stdin=DEVNULL, stdout=DEVNULL, stderr=DEVNULL)
+        self.children.append(child)
+        self.wait_zombie(child.pid)
+        return child.pid
+
+    def spawn_zombie_leader_with_member(self):
+        """우두머리는 좀비이고 같은 그룹에 살아 있는 sleep 이 하나 있다. (우두머리 pid, sleep pid)."""
+        leader = subprocess.Popen([sys.executable, "-c", LEADER_WITH_MEMBER],
+                                  start_new_session=True, stdin=DEVNULL, stdout=PIPE,
+                                  stderr=DEVNULL, universal_newlines=True)
+        self.children.append(leader)
+        member = int(leader.stdout.readline())
+        self.loose.append((member, "sleep"))
+        self.wait_zombie(leader.pid)
+        return leader.pid, member
 
     def spawn_leader(self):
         """자기 세션·그룹의 우두머리인 sleep. 재사용된 PID 를 흉내 내는 표적이다."""
@@ -193,6 +268,115 @@ class StopNeedsVerifiedStart(JobsDirCase):
         proc = self.cli("stop", self.name)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(ccjob.read_int(self.path(".exit")), 128 + int(signal.SIGTERM))
+
+
+class SupervisorReadiness(JobsDirCase):
+    """감독자가 세션 우두머리가 되기 전에는 작업을 확정하지도, 잠금을 풀지도 않는다."""
+
+    def start_first(self, mode, ready_wait="5"):
+        """STALL_WORKER 로 첫 제출을 띄우고 감독자(자식)가 떴을 때 (Popen, 자식 pid)를 돌려준다."""
+        marker = os.path.join(self.aux, "first.marker")
+        proc = subprocess.Popen(
+            [sys.executable, "-c", STALL_WORKER, HERE, mode, marker, self.name, ready_wait],
+            stdout=PIPE, stderr=PIPE, universal_newlines=True)
+        self.children.append(proc)
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                with open(marker) as f:
+                    child = int(f.read())
+                break
+            except (OSError, ValueError):
+                self.assertLess(time.monotonic(), deadline, "감독자가 뜨지 않았다")
+                time.sleep(0.01)
+        self.loose.append((child, self.name))
+        return proc, child
+
+    def test_second_submission_while_supervisor_is_unready_is_refused(self):
+        first, _ = self.start_first("1.5")
+        second = self.cli("run", self.name, "--no-notify", "--", *LONG)
+        out, err = first.communicate(timeout=60)
+        pids = [self.track(out), self.track(second.stdout)]
+        self.assertEqual((first.returncode, second.returncode), (0, 3), (err, second.stderr))
+        info = ccjob.job_info(self.name)
+        self.assertEqual((info["state"], info["pid"]), ("running", pids[0]))
+
+    def test_supervisor_dying_before_ready_is_reported_as_failure(self):
+        first, _ = self.start_first("die")
+        _, err = first.communicate(timeout=60)
+        self.assertEqual(first.returncode, LAUNCH_FAILED, err)
+        self.assertIn("준비 신호", err)
+        for suffix in (".pid", ".meta", ".exit", ".log"):
+            self.assertFalse(os.path.exists(self.path(suffix)), suffix)
+        self.assertEqual(ccjob.job_info(self.name)["state"], "missing")
+        self.launch(self.name, "true")  # 같은 이름을 다시 띄울 수 있다
+
+    def test_supervisor_that_never_signals_is_killed_and_reported(self):
+        first, child = self.start_first("60", ready_wait="0.5")
+        _, err = first.communicate(timeout=60)
+        self.assertEqual(first.returncode, LAUNCH_FAILED, err)
+        self.assertIn("준비 신호", err)
+        self.assertFalse(ccjob.pid_exists(child), "멈춘 감독자가 남아 있다")
+        self.assertFalse(os.path.exists(self.path(".pid")))
+        self.assertFalse(os.path.exists(self.path(".meta")))
+
+    def test_command_inherits_no_extra_fds(self):
+        code = "import os; print(sorted(int(x) for x in os.listdir('/dev/fd')))"
+        self.launch(self.name, sys.executable, "-c", code)
+        self.assertEqual(self.cli("wait", self.name, "--timeout", "20").returncode, 0)
+        with open(self.path(".log")) as f:
+            fds = json.loads(f.read().strip())
+        self.assertTrue(set(fds) <= {0, 1, 2, 3}, fds)  # 3 은 listdir 자신의 fd
+
+
+class ZombieGroups(JobsDirCase):
+    """좀비만 남은 그룹은 끝난 것이다. PID 1 이 고아를 거두지 않는 컨테이너에서 stop 이 실패하던 경우다."""
+
+    def no_ps(self):
+        return mock.patch.dict(os.environ, {"PATH": tempfile.mkdtemp(dir=self.aux)})
+
+    def test_group_with_only_zombies_is_gone(self):
+        pgid = self.spawn_zombie_leader()
+        self.assertFalse(ccjob.group_alive(pgid))
+
+    def test_group_with_a_live_member_is_alive_until_it_dies(self):
+        pgid, member = self.spawn_zombie_leader_with_member()
+        self.assertTrue(ccjob.group_alive(pgid))
+        os.kill(member, signal.SIGKILL)  # 이 시험이 띄운 sleep
+        deadline = time.monotonic() + 10
+        while ccjob.group_alive(pgid):
+            self.assertLess(time.monotonic(), deadline, "sleep 이 죽었는데 그룹이 남아 있다")
+            time.sleep(0.05)
+
+    def test_zombie_only_group_counts_as_alive_when_ps_is_unusable(self):
+        pgid = self.spawn_zombie_leader()
+        with self.no_ps():
+            self.assertTrue(ccjob.group_alive(pgid))
+
+    def test_stop_finishes_when_only_zombies_remain(self):
+        pgid = self.spawn_zombie_leader()
+        err = io.StringIO()
+        with mock.patch.object(ccjob, "signal_group", return_value=True), \
+                mock.patch.object(ccjob, "STOP_GRACE", 1.0), contextlib.redirect_stderr(err):
+            code = ccjob.terminate_group(self.name, pgid, False)
+        self.assertEqual(code, 0, err.getvalue())
+
+    def linux_like_getsid(self):
+        """리눅스는 좀비에도 getsid 가 되지만 macOS 는 ESRCH 라서, 리눅스처럼 동작하게 맞춘다."""
+        return mock.patch.object(ccjob.os, "getsid", side_effect=lambda pid: pid)
+
+    def test_zombie_supervisor_without_exit_is_not_running(self):
+        pgid = self.spawn_zombie_leader()
+        self.write_record(pgid, ccjob.ps_start(pgid))
+        with self.linux_like_getsid():
+            self.assertEqual(ccjob.job_info(self.name)["state"], "dead")
+        self.launch(self.name, "true")  # 좀비 기록이 같은 이름의 새 작업을 막지 않는다
+
+    def test_zombie_supervisor_with_live_command_is_still_running(self):
+        pgid, member = self.spawn_zombie_leader_with_member()
+        self.write_record(pgid, ccjob.ps_start(pgid))
+        with self.linux_like_getsid():
+            self.assertEqual(ccjob.job_info(self.name)["state"], "running")
 
 
 class SameNameRace(JobsDirCase):

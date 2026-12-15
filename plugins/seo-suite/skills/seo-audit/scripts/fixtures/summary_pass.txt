@@ -1,0 +1,16 @@
+== SEO 수집 시작: https://example.test (host=example.test, bare=example.test) ==
+[main] size_bytes=85000
+[robots] bytes=120 lines=6 disallow_count=1 sitemap_directive=Sitemap: https://example.test/sitemap.xml
+[sitemap] url=https://example.test/sitemap.xml status=200
+[sitemap] loc_count=24 is_index=0 lastmod_unique_values=9
+http://example.test/ => [HTTP/1.1 301 Moved Permanently] location: https://example.test/ => 최종: https://example.test/ 200
+https://example.test/ => [HTTP/2 200]  => 최종: https://example.test/ 200
+http://www.example.test/ => [HTTP/1.1 301 Moved Permanently] location: https://example.test/ => 최종: https://example.test/ 200
+https://www.example.test/ => [HTTP/2 301] location: https://example.test/ => 최종: https://example.test/ 200
+[404test] status=404 location=
+[m-subdomain] https=000 http=000 ->
+[perf] gzip_transfer_bytes=21000 http_version=2
+[perf] hsts=strict-transport-security: max-age=31536000; includeSubDomains
+[perf] cache_control=cache-control: public, max-age=600
+[perf] server_headers=server: example
+[aeo] llms.txt_status=200

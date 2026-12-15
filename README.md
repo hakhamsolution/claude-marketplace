@@ -13,7 +13,7 @@
 | `seo-suite` | 8 | SEO/AEO/GEO 진단 → 솔루션 → 전략 → 제안 산정 |
 | `kr-web` | 3 | 네이버 크롤링, 카카오 OAuth, Elementor DB 수술 |
 | `doc-output` | 2 | 마크다운 → 고객 전달용 PDF |
-| `ops-core` | 1 + 훅 | 장기 작업 규칙과 이를 강제하는 PostToolUse 가드 |
+| `ops-core` | 1 + 훅 | 장기 작업 실행 도구(`ccjob.py`)·규칙과 이를 강제하는 PostToolUse 가드 |
 | `notion-kit` | 1 + 에이전트 | Notion DB 설계·감사 |
 | `biz-ops` | 7 | 1인사업자 법무·세무·재무 (mini 에서 흡수) |
 
@@ -21,6 +21,9 @@
 `rules/block/`·`rules/warn/`을 읽어 3분 이상 동기 대기 같은 패턴을 차단한다. 규칙 경로는
 `CLAUDE_PLUGIN_ROOT`가 있으면 플러그인 루트에서, 없으면 `~/.claude/rules/`에서 읽으므로
 플러그인 설치와 기존 로컬 설치 양쪽에서 같은 스크립트가 동작한다.
+장기 작업을 띄우고 상태를 보고 멈추고 정리하는 일은 `skills/long-task/scripts/ccjob.py`가 한다
+(표준 라이브러리만 쓰는 단일 파일, `--remote`로 SSH 대상에서도 같은 명령). 종료 표식을 `.exit`로
+쓰므로 가드가 `*.done`을 보고 보내는 완료 알림과 겹치지 않는다.
 
 ## 이 리포가 SSOT다 — 옮기면 Codex가 깨진다
 

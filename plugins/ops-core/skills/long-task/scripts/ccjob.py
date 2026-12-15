@@ -8,19 +8,23 @@
 
 작업 폴더는 $CC_JOBS_DIR, 없으면 /tmp/cc_jobs. 작업 하나는 <이름>.log·.pid·.exit·.meta 이고
 .exit 가 종료 코드 한 줄이다. .reported 는 알린 표식 자리로, 만들지 않고 run·clean 이 지우기만 한다.
+<이름>.lock 은 run·clean 이 flock 으로 쥐는 이름별 잠금이다. 쥔 프로세스가 죽으면 커널이 풀므로
+낡은 파일이 남아도 막지 않는다. --remote 는 원격에서 같은 코드가 돌아 원격의 잠금을 쓴다.
 옛 long_task_guard.py 는 *.done 을 Bash 호출마다 다시 알리므로 ccjob 은 .done 을 쓰지 않는다.
 완료 확인은 status·wait 로 한다. .meta 가 없는 옛 템플릿 작업의 .done 은 읽기만 한다.
 run 은 cmux 안($CMUX_WORKSPACE_ID 가 있고 PATH 에 cmux 가 있음)이면 .exit 를 쓴 뒤 cmux notify 로
 완료를 알린다(--no-notify 로 끈다). stop --kill 로 감독자가 함께 죽으면 알림은 가지 않는다.
 종료 코드: status·wait 0 성공 1 실패 2 실행 중(wait 는 시간 초과) 3 비정상 종료 4 작업 없음.
-status --all 1 실패·비정상 있음 2 실행 중 있음 0 그 밖. run 3 같은 이름 실행 중. tail 4 로그 없음.
-stop 0 그룹 종료·할 일 없음 1 프로세스 남음 3 확인 불가로 거절 4 작업 없음. --remote 5 SSH 실패.
+status --all 1 실패·비정상 있음 2 실행 중 있음 0 그 밖. run 3 같은 이름 실행 중(동시에 띄우는 중 포함).
+tail 4 로그 없음. stop 0 그룹 종료·할 일 없음 1 프로세스 남음 4 작업 없음, 3 시작 시각·그룹을 확인하지
+못해 거절(신호를 보내기 전에 시작 시각 대조가 성공해야 한다). --remote 5 SSH 실패.
 인자 오류는 2. 작업 폴더는 내 소유·그룹과 다른 사용자 쓰기 불가·심링크 아님이어야 하고, 아니면
-(또는 로그 자리에 심링크가 있으면) 종료 6. run 은 없으면 0700 으로 만든다. 만드는 파일은 모두 0600.
+(또는 로그·잠금 자리에 심링크가 있으면) 종료 6. run 은 없으면 0700 으로 만든다. 만드는 파일은 모두 0600.
 원격 서버 호환을 위해 파이썬 3.6 문법과 표준 라이브러리만 쓴다.
 """
 import argparse
 import errno
+import fcntl
 import io
 import json
 import os
@@ -44,6 +48,7 @@ WAIT_MAX = 240
 STOP_GRACE = 10.0
 NOTIFY_TIMEOUT = 10
 KILL_GRACE = 5.0
+LOCK_WAIT = 5.0  # 같은 이름을 동시에 띄울 때 이름별 잠금을 기다리는 시간(초)
 START_SLACK = 2  # ps lstart 는 초 단위로 잘린다
 REFUSED = 6  # 작업 폴더나 로그 자리가 안전하지 않다
 EXIT_BY_STATE = {"done_ok": 0, "done_fail": 1, "running": 2, "dead": 3, "missing": 4}
@@ -443,6 +448,47 @@ def supervise(name, argv, cwd, log_fd, cmux):
         os._exit(0)
 
 
+class LockBusy(Exception):
+    """이름별 잠금을 다른 실행이 쥐고 있다."""
+
+
+def lock_is_current(fd, path):
+    """fd 가 가리키는 파일이 지금 path 의 파일인가. clean 이 잠금 파일을 지웠으면 False."""
+    try:
+        now = os.lstat(path)
+    except OSError:
+        return False
+    held = os.fstat(fd)
+    return (held.st_dev, held.st_ino) == (now.st_dev, now.st_ino)
+
+
+def acquire_name_lock(name, wait):
+    """이름별 배타 잠금(flock)을 잡고 fd 를 낸다. wait 초 안에 못 잡으면 LockBusy.
+
+    잠금은 쥔 프로세스가 죽으면 커널이 풀므로 낡은 .lock 파일이 남아도 막지 않는다.
+    잡은 뒤 그 파일이 아직 path 의 파일인지 본다. clean 이 지운 파일이면 새 파일로 다시 잡는다.
+    잠금 파일이 심링크이거나 파일시스템이 flock 을 못 하면 OSError 를 그대로 올린다.
+    """
+    path = job_path(name, ".lock")
+    deadline = time.monotonic() + wait
+    while True:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            if time.monotonic() >= deadline:
+                raise LockBusy(name)
+            time.sleep(0.05)
+            continue
+        except OSError:
+            os.close(fd)
+            raise
+        if lock_is_current(fd, path):
+            return fd
+        os.close(fd)
+
+
 def open_log(path):
     """로그를 새로 연다(0600). 그 자리에 심링크가 있으면 O_NOFOLLOW 때문에 OSError 다."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_APPEND | os.O_NOFOLLOW, 0o600)
@@ -459,6 +505,23 @@ def cmd_run(ns):
     if cwd is None or not os.path.isdir(cwd):
         say("명령을 돌릴 폴더가 없다: {}".format(ns.cwd or "(현재 폴더)"))
         return 2
+    try:
+        lock_fd = acquire_name_lock(ns.name, LOCK_WAIT)
+    except LockBusy:
+        say("같은 이름의 작업을 다른 실행이 지금 띄우는 중이라 띄우지 않았다: {}.".format(ns.name))
+        return 3
+    except OSError as exc:
+        say("이름별 잠금 파일을 열거나 잠그지 못해 띄우지 않았다: {} ({}).".format(
+            job_path(ns.name, ".lock"), exc.strerror))
+        return REFUSED
+    try:
+        return launch_job(ns, argv, cwd, lock_fd)
+    finally:
+        os.close(lock_fd)
+
+
+def launch_job(ns, argv, cwd, lock_fd):
+    """이름별 잠금을 쥔 채로 부른다. 실행 중 확인부터 .pid·.meta 기록까지가 이 잠금 안이다."""
     info = job_info(ns.name)
     if info["state"] == "running":
         say("같은 이름의 작업이 실행 중이라 띄우지 않았다: {} (PID {}).".format(ns.name, info["pid"]))
@@ -477,6 +540,7 @@ def cmd_run(ns):
     sys.stderr.flush()
     pid = os.fork()
     if pid == 0:
+        os.close(lock_fd)  # 감독자와 명령이 잠금을 물려받으면 작업이 끝날 때까지 같은 이름을 못 띄운다
         supervise(ns.name, argv, cwd, log_fd, cmux)
     os.close(log_fd)
     meta = make_meta(cwd, ns.cmd, ns.sh, time.time(), cmux is not None)
@@ -514,9 +578,13 @@ def cmd_tail(ns):
     return 0
 
 
-def stop_refusal(name, pid):
+def stop_refusal(name, pid, checked):
+    """신호를 보내면 안 되는 이유. 보내도 되면 None. checked 는 job_info 의 pid_check 다."""
     if read_meta(name) is None:
         return "ccjob 이 띄운 작업이 아니라(.meta 없음) 프로세스 그룹을 확인할 수 없다."
+    if checked is not True:  # status 는 확인 생략을 봐 주지만 신호는 되돌릴 수 없다
+        return ("PID {} 가 이 작업의 프로세스인지 시작 시각으로 확인하지 못했다"
+                "(ps 없음·시간 초과·해석 불가·.meta 에 시작 시각 없음).".format(pid))
     try:
         pgid = os.getpgid(pid)
     except OSError:
@@ -578,29 +646,55 @@ def cmd_stop(ns):
     if info["state"] != "running":
         say("실행 중이 아니라 아무것도 하지 않았다: {} ({}).".format(ns.name, LABEL[info["state"]]))
         return 4 if info["state"] == "missing" else 0
-    refusal = stop_refusal(ns.name, info["pid"])
+    refusal = stop_refusal(ns.name, info["pid"], info["pid_check"])
     if refusal:
         say(refusal + " 신호를 보내지 않았다.")
         return 3
     return terminate_group(ns.name, info["pid"], ns.kill)
 
 
+def finished_before(name, cutoff):
+    """.exit 가 cutoff 보다 오래된, 끝난 ccjob 작업인가."""
+    try:
+        if os.path.getmtime(job_path(name, ".exit")) >= cutoff:
+            return False
+    except OSError:
+        return False
+    return job_info(name)["state"] in ("done_ok", "done_fail")
+
+
+def remove_job_files(name, cutoff):
+    """이름별 잠금을 잡고 다시 확인한 뒤 지운다. 지웠으면 True, 건너뛰었으면 False.
+
+    run 이 같은 이름을 새로 띄우는 중이면(잠금을 쥐고 있거나, 그새 .exit 가 지워졌으면) 지우지 않는다.
+    """
+    try:
+        lock_fd = acquire_name_lock(name, 0)
+    except LockBusy:
+        say("같은 이름을 다른 실행이 쓰는 중이라 건너뛴다: {}".format(name))
+        return False
+    except OSError as exc:
+        say("이름별 잠금을 잡지 못해 건너뛴다: {} ({})".format(name, exc.strerror))
+        return False
+    try:
+        if not finished_before(name, cutoff):
+            return False
+        for suf in SUFFIXES + (".lock",):  # .lock 은 잠금을 쥔 채 지운다(lock_is_current 가 짝)
+            remove_quietly(job_path(name, suf))
+        return True
+    finally:
+        os.close(lock_fd)
+
+
 def cmd_clean(ns):
     cutoff = time.time() - ns.days * 86400
     picked = []
     for name in list_jobs():
-        try:
-            if os.path.getmtime(job_path(name, ".exit")) >= cutoff:  # .exit 가 있는 ccjob 작업만
-                continue
-        except OSError:
+        if not finished_before(name, cutoff):
             continue
-        if job_info(name)["state"] not in ("done_ok", "done_fail"):
-            continue
-        picked.append(name)
-        print(name)
-        if not ns.dry_run:
-            for suf in SUFFIXES:
-                remove_quietly(job_path(name, suf))
+        if ns.dry_run or remove_job_files(name, cutoff):
+            picked.append(name)
+            print(name)
     end = "건을 지울 수 있다. --dry-run 이라 지우지 않았다." if ns.dry_run else "건의 파일을 지웠다."
     say("{}일보다 오래된 완료 작업 {}{}".format(ns.days, len(picked), end))
     return 0

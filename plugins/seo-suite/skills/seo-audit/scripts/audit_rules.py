@@ -12,6 +12,7 @@ from fractions import Fraction
 PASS, FAIL, PARTIAL, NA, NM, UNSET = "PASS", "FAIL", "PARTIAL", "N/A", "측정불가", "UNSET"
 LOCAL_AREA = "L"   # L 머리말: "병원·클리닉·매장 등 지역 업종만 — 아니면 전체 N/A, 배점 제외"
 KB = 1024          # T-05가 "500KB 초과"와 "512,000 bytes 이하"를 같은 경계로 쓴다 → 1KB = 1,024바이트
+SEV_NOTICE = "주의"  # O-07("50~80% (주의로 강등)")·P-01("둘 중 하나만 0 (주의)")이 FAIL 조건에서 직접 부르는 등급
 MISSING = object()
 LOCATION_RE = re.compile(r"^location:\s*(\S+)", re.I)  # summary.txt의 location 헤더 (audit_score.parse_summary도 쓴다)
 
@@ -74,13 +75,14 @@ class Ctx(object):
         return None
 
 
-def res(verdict, reason, measured=None):
-    return {"verdict": verdict, "reason": reason, "measured": measured or {}, "todo": None}
+def res(verdict, reason, measured=None, severity=None):
+    """severity: checklist.md가 FAIL 조건에서 등급을 바꾼다고 적은 경우에만 준다. 없으면 항목 머리말의 등급을 쓴다."""
+    return {"verdict": verdict, "reason": reason, "measured": measured or {}, "todo": None, "severity": severity}
 
 
 def unset(todo, measured=None):
     todo = [todo] if isinstance(todo, str) else list(todo)
-    return {"verdict": UNSET, "reason": "직접 확인 필요", "measured": measured or {}, "todo": todo}
+    return {"verdict": UNSET, "reason": "직접 확인 필요", "measured": measured or {}, "todo": todo, "severity": None}
 
 
 _n = "{:,}".format  # 천 단위 쉼표
@@ -187,13 +189,26 @@ def j_t08(ctx, it):
               "전제하는지 문구로 정해지지 않음" % plain))
 
 
+def _robots_tokens(raw):
+    return [t.strip().lower() for t in raw.split(",") if t.strip()]
+
+
 def j_t11(ctx, it):
+    """메인 noindex는 FAIL로 확정한다. 하위 페이지는 URL을 몰라 공개 페이지인지(로그인·약관 등 의도적 noindex가 아닌지) 못 가려 UNSET."""
     raw = ctx.main["meta_robots"]
-    toks = [t.strip().lower() for t in raw.split(",") if t.strip()]
+    toks = _robots_tokens(raw)
+    sub_toks = [(lab, p["meta_robots"], _robots_tokens(p["meta_robots"])) for lab, p in ctx.subs]
+    sub_noindex = ["%s=%s" % (lab, r) for lab, r, t in sub_toks if "noindex" in t or "none" in t]
+    sub_nofollow = ["%s=%s" % (lab, r) for lab, r, t in sub_toks if "nofollow" in t and "noindex" not in t and "none" not in t]
+    todo = (["하위 페이지 meta robots에 noindex: %s — 공개 콘텐츠 페이지면 T-11 FAIL, 로그인·약관 등 T-09 대상이라 의도적 noindex면 PASS. "
+             "parse.py 출력에 페이지 URL이 없어 기계로 가르지 못함" % ", ".join(sub_noindex)] * bool(sub_noindex)
+            + ["meta robots=%s — nofollow가 'index, follow 계열'에 드는지 직접 판정" % raw] * ("nofollow" in toks)
+            + ["하위 페이지 nofollow: %s — 'index, follow 계열'에 드는지 직접 판정" % ", ".join(sub_nofollow)] * bool(sub_nofollow)
+            + [_NO_SUB + " — 메인만 봤음, 공개 페이지 전체의 noindex 여부를 확정할 수 없음"] * (not ctx.subs))
     return first(
         ("noindex" in toks or "none" in toks, res(FAIL, "메인 페이지 meta robots에 noindex: %s" % raw)),
-        ("nofollow" in toks, unset("meta robots=%s — nofollow가 'index, follow 계열'에 드는지 직접 판정" % raw)),
-        res(PASS, "index 계열: %s" % raw if toks else "meta robots 없음(기본 index)"))
+        (todo, unset(todo)),
+        res(PASS, ("index 계열: %s" % raw if toks else "meta robots 없음(기본 index)") + " (하위 %d개도 noindex 없음)" % len(ctx.subs)))
 
 
 def _dup_judge(ctx, field, len_field, lo, hi, absent_fails, rest):
@@ -263,7 +278,7 @@ def j_o07(ctx, it):
     return first((total == 0, unset("이미지 0개 — 유효 alt 비율을 낼 수 없음. N/A인지 직접 판정")),
                  (ratio >= Fraction(4, 5), res(PASS, text)),
                  (ratio < Fraction(1, 2), res(FAIL, text + " — 50% 미만 (심각)")),
-                 res(FAIL, text + " — 50~80% (주의로 강등)"))
+                 res(FAIL, text + " — 50~80% (주의로 강등)", severity=SEV_NOTICE))
 
 
 def j_o08(ctx, it):
@@ -292,11 +307,14 @@ def j_c03(ctx, it):
 
 
 def j_p01(ctx, it):
-    webp, lazy = ctx.main["webp_references"], ctx.main["img_lazy"]
+    """PASS가 "WebP(또는 AVIF) 사용"이라 둘을 합쳐 본다. FAIL 조건의 webp=0은 WebP·AVIF 둘 다 없다는 뜻으로 읽는다."""
+    webp, avif, lazy = ctx.main["webp_references"], ctx.main["avif_references"], ctx.main["img_lazy"]
+    seen = "webp=%d, avif=%d, lazy=%d" % (webp, avif, lazy)
     return first(
         (ctx.main["img_total"] == 0, unset("이미지 0개 — FAIL 조건(webp=0·lazy=0)을 그대로 쓰면 이미지 없는 페이지도 FAIL. 직접 판정")),
-        (webp == 0 and lazy == 0, res(FAIL, "webp=0 AND lazy=0 (심각)")),
-        (webp == 0 or lazy == 0, res(FAIL, "webp=%d, lazy=%d — 둘 중 하나가 0 (주의)" % (webp, lazy))),
+        (webp + avif == 0 and lazy == 0, res(FAIL, "WebP·AVIF 없음 AND lazy=0 (심각): " + seen)),
+        (webp + avif == 0 or lazy == 0,
+         res(FAIL, "WebP·AVIF 없음 또는 lazy=0 가운데 하나만 해당 (주의): " + seen, severity=SEV_NOTICE)),
         unset("200KB 초과 이미지가 예외적인지 — collect.sh가 이미지 크기를 재지 않음"))
 
 
@@ -433,7 +451,8 @@ RULES = {
     # T-10 PASS: 의미 있는 슬러그 (`/implant/`, `/about/`) | FAIL: 쿼리스트링 기반 (`/page/?M2_IDX=123`) 또는 무의미한 숫자 경로가 주요 콘텐츠 URL
     "T-10": Rule("manual", ("main.sample_page_links",), "'주요 콘텐츠 URL'을 가를 기준이 문구에 없어 직접 판정", manual()),
     # T-11 PASS: 없거나(기본 index) `index, follow` 계열 | FAIL: 공개 페이지에 noindex
-    "T-11": Rule("auto", ("main.meta_robots",), "메인만: noindex·none FAIL; nofollow UNSET; 그 밖(빈 값 포함) PASS", j_t11),
+    "T-11": Rule("auto", ("main.meta_robots", "sub.meta_robots"),
+                 "메인 noindex·none FAIL; 하위 noindex·none(공개 여부 모름)·nofollow(메인·하위)·하위 없음 UNSET; 그 밖(빈 값 포함) PASS", j_t11),
     # O-01 PASS: ① 페이지마다 고유 ② 15~60자 ③ 핵심 키워드 포함 ④ 문장/구 형태 | FAIL: ① 전 페이지 동일 title(치명) ② 브랜드명만 존재 ③ 키워드 나열 스터핑(S-02와 함께 기록)
     #      SKILL.md Phase 2 판정 표: "하위 페이지 title == 홈 title (2개 이상) → O-01 치명 FAIL"
     "O-01": Rule("semi", ("main.title", "main.title_length", "sub.title", "sub.title_length"),
@@ -468,8 +487,9 @@ RULES = {
     # C-05 PASS: 블로그가 `/blog/` 하위 디렉터리이거나 없음 | FAIL: 콘텐츠 허브가 서브도메인(권위 분산) — 상호 링크마저 없으면 심각으로 승격
     "C-05": Rule("manual", (), "에이전트 A 결과로 직접 판정", manual()),
     # P-01 PASS: WebP(또는 AVIF) 사용 + lazy loading 적용 + 200KB 초과 이미지가 예외적 | FAIL: webp=0 AND lazy=0 (심각) / 둘 중 하나만 0 (주의)
-    "P-01": Rule("semi", ("main.img_total", "main.webp_references", "main.img_lazy"),
-                 "webp=0 또는 lazy=0 FAIL; 둘 다 있으면 200KB 조건이 남아 UNSET; 이미지 0개 UNSET", j_p01),
+    "P-01": Rule("semi", ("main.img_total", "main.webp_references", "main.avif_references", "main.img_lazy"),
+                 "(webp+avif)=0 AND lazy=0 FAIL 심각; 둘 중 하나만 0 FAIL 주의; 둘 다 있으면 200KB 조건이 남아 UNSET; 이미지 0개 UNSET",
+                 j_p01),
     # P-02 PASS: 정적 콘텐츠에 캐시 허용 (max-age 등) | FAIL: `no-store, no-cache` 전면 적용
     "P-02": Rule("auto", ("summary.cache_control",),
                  "no-store와 no-cache 둘 다 FAIL; max-age·s-maxage > 0, no-store 없음 PASS; 헤더 없음·그 밖·BASE 리다이렉트 UNSET", j_p02),
@@ -541,6 +561,6 @@ def judge_item(it, ctx):
         r = unset(["측정값 없음: " + k for k in missing])
     r = r or rule.judge(ctx, it)
     measured.update(r["measured"])
-    return {"id": it.id, "area": it.area, "name": it.name, "weight": it.weight, "severity": it.severity,
+    return {"id": it.id, "area": it.area, "name": it.name, "weight": it.weight, "severity": r["severity"] or it.severity,
             "mode": rule.mode, "verdict": r["verdict"], "reason": r["reason"], "measured": measured,
             "todo": r["todo"], "source": "script"}

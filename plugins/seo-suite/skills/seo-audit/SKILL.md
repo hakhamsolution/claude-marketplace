@@ -86,7 +86,7 @@ python3 SKILL_DIR/scripts/audit_score.py --parse "<OUTDIR>/main.json" --sub-dir 
 
 ③ `--overrides "<OUTDIR>/overrides.json"`를 붙여 다시 돌린다. 종료 코드가 0이 될 때까지 ②~③을 반복한다. `--partial`은 `unset`을 분모에서 뺀 잠정 점수(`provisional: true`)를 내는 중간 확인용이고 리포트에는 쓰지 않는다.
 
-④ 종료 코드 0의 출력을 그대로 쓴다. 점수·등급·상한은 `score`(final, grade, cap), FAIL 목록은 `fail_ids`·`critical_fail_ids`, 심각도는 항목별 `severity`, 부록 A 판정표는 같은 명령에 `--format md`를 붙인 출력이다. 점수를 손으로 다시 계산하거나 고치지 않는다.
+④ 종료 코드 0의 출력을 그대로 쓴다. 점수·등급·상한은 `score`(final, grade, cap), FAIL 목록은 `fail_ids`·`critical_fail_ids`, 심각도는 항목별 `severity`(체크리스트가 FAIL 조건에서 등급을 낮춘다고 적은 O-07·P-01은 낮춘 값), 부록 A 판정표는 같은 명령에 `--format md`를 붙인 출력이다. 점수를 손으로 다시 계산하거나 고치지 않는다.
 
 업종이 병원·클리닉·지역 서비스업이면 L(로컬) 항목을 반드시 포함한다(지역 업종을 `--industry`로 주면 스크립트가 L 항목을 판정 대상으로 둔다). AEO/GEO 세부 기준은 `references/aeo-geo.md`를 참조한다.
 

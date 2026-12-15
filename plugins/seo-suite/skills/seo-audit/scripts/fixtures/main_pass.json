@@ -31,6 +31,7 @@
   "img_lazy": 8,
   "img_srcset": 4,
   "webp_references": 6,
+  "avif_references": 0,
   "css_files": 4,
   "js_files": 8,
   "text_length": 4200,

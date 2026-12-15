@@ -200,6 +200,40 @@ class AutoRuleTest(unittest.TestCase):
                           ("index, nofollow", "UNSET")):
             self.assertEqual(verdict("T-11", with_main(meta_robots=raw)), want, raw)
 
+    @staticmethod
+    def _subs_robots(*values):
+        return [("하위%d" % i, dict(fixture_json("sub_1.json"), meta_robots=v)) for i, v in enumerate(values, 1)]
+
+    def test_t11_sampled_subpage_noindex_is_not_pass(self):
+        # 체크리스트 FAIL 조건은 "공개 페이지에 noindex"다. 하위 페이지가 noindex인데 메인만 보고 PASS를 내면 안 된다.
+        for raw in ("noindex", "noindex, follow", "NONE", "index, nofollow"):
+            r = R.judge_item(ITEMS["T-11"], make_ctx(subs=self._subs_robots("", raw, "")))
+            self.assertEqual(r["verdict"], "UNSET", raw)
+            self.assertIn("하위2", r["todo"][0], raw)  # 어느 페이지인지 남긴다
+
+    def test_t11_main_noindex_fails_even_with_subpages(self):
+        ctx = with_main(meta_robots="noindex")
+        ctx.subs = self._subs_robots("noindex", "")
+        self.assertEqual(verdict("T-11", ctx), "FAIL")
+
+    def test_t11_pass_needs_every_page_indexable(self):
+        subs = self._subs_robots("", "index, follow", "max-snippet:-1, max-image-preview:large")
+        self.assertEqual(verdict("T-11", make_ctx(subs=subs)), "PASS")
+
+    def test_t11_without_subpages_cannot_pass(self):
+        r = R.judge_item(ITEMS["T-11"], make_ctx(subs=[]))
+        self.assertEqual(r["verdict"], "UNSET")
+        self.assertIn("하위 페이지", r["todo"][0])
+        ctx = with_main(meta_robots="noindex")
+        ctx.subs = []
+        self.assertEqual(verdict("T-11", ctx), "FAIL")  # 메인이 noindex면 하위 없이도 확정
+
+    def test_t11_missing_subpage_measurement(self):
+        sub = fixture_json("sub_1.json")
+        del sub["meta_robots"]
+        r = R.judge_item(ITEMS["T-11"], make_ctx(subs=[("하위", sub)]))
+        self.assertEqual((r["verdict"], r["todo"]), ("UNSET", ["측정값 없음: sub.meta_robots"]))
+
     def test_o05_comma_boundary(self):
         for kw, want in (("", "PASS"), ("a,b,c,d,e", "PASS"), ("a,b,c,d,e,f", "UNSET"), ("a,b,c,d,e,f,g", "FAIL")):
             ctx = with_main(meta_keywords=kw, meta_keywords_comma_count=kw.count(","))
@@ -292,6 +326,27 @@ class SemiManualTest(unittest.TestCase):
         for rid, ctx in cases:
             self.assertEqual(verdict(rid, ctx), "FAIL", rid)
 
+    def test_p01_avif_counts_like_webp(self):
+        # 체크리스트 P-01 PASS: "WebP(또는 AVIF) 사용". AVIF만 쓰는 페이지를 webp=0으로 FAIL 처리하면 안 된다.
+        r = R.judge_item(ITEMS["P-01"], with_main(webp_references=0, avif_references=4, img_lazy=8))
+        self.assertEqual((r["verdict"], r["severity"]), ("UNSET", "심각"))  # 200KB 조건만 사람이 본다
+        self.assertEqual(verdict("P-01", with_main(webp_references=3, avif_references=0, img_lazy=8)), "UNSET")
+
+    def test_p01_fail_levels(self):
+        cases = ((dict(webp_references=0, avif_references=0, img_lazy=0), "심각"),
+                 (dict(webp_references=0, avif_references=0, img_lazy=5), "주의"),
+                 (dict(webp_references=0, avif_references=2, img_lazy=0), "주의"),
+                 (dict(webp_references=6, avif_references=0, img_lazy=0), "주의"))
+        for patch, severity in cases:
+            r = R.judge_item(ITEMS["P-01"], with_main(**patch))
+            self.assertEqual((r["verdict"], r["severity"]), ("FAIL", severity), patch)
+
+    def test_p01_missing_avif_measurement_is_unset(self):
+        main = fixture_json("main_pass.json")
+        del main["avif_references"]
+        r = R.judge_item(ITEMS["P-01"], make_ctx(main=main))
+        self.assertEqual((r["verdict"], r["todo"]), ("UNSET", ["측정값 없음: main.avif_references"]))
+
     def test_semi_gaps_stay_unset(self):
         self.assertEqual(verdict("T-04", with_summary(sitemap_loc_count=0, sitemap_status="000")), "UNSET")
         self.assertEqual(verdict("T-05", with_summary(robots_bytes=512000)), "UNSET")
@@ -320,6 +375,46 @@ class SemiManualTest(unittest.TestCase):
         ctx = make_ctx(industry="커머스/플랫폼")
         self.assertEqual({verdict(i, ctx) for i in ("L-01", "L-02", "L-03", "L-04")}, {"N/A"})
         self.assertEqual(verdict("L-04", make_ctx(industry="없는 업종")), "UNSET")
+
+
+class SeverityFieldTest(unittest.TestCase):
+    """판정 이유가 등급을 바꾼다고 말하면 출력 severity도 그 값이어야 한다 (SKILL.md Phase 4 ④는 severity를 그대로 쓴다)."""
+
+    def test_o07_downgrade_reaches_severity(self):
+        for ok, want in ((8, "심각"), (7, "주의"), (5, "주의"), (4, "심각")):  # 8 = PASS(체크리스트 값 그대로)
+            r = R.judge_item(ITEMS["O-07"], with_main(img_total=10, img_meaningful_alt=ok))
+            self.assertEqual(r["severity"], want, ok)
+
+    def test_severity_vocabulary_is_checklist_vocabulary(self):
+        self.assertIn(R.SEV_NOTICE, {it.severity for it in CL.items})
+
+    def test_only_stated_downgrades_differ_from_checklist(self):
+        ctxs = [make_ctx()] + [with_main(img_total=10, img_meaningful_alt=k) for k in range(11)]
+        ctxs += [with_main(webp_references=w, avif_references=a, img_lazy=lz) for w in (0, 2) for a in (0, 2) for lz in (0, 3)]
+        seen = set()
+        for ctx in ctxs:
+            for it in CL.items:
+                r = R.judge_item(it, ctx)
+                if "강등" in r["reason"]:
+                    self.assertNotEqual(r["severity"], it.severity, (it.id, r["reason"]))
+                if r["severity"] != it.severity:
+                    seen.add(it.id)
+                    self.assertEqual(r["verdict"], "FAIL", it.id)
+        self.assertEqual(seen, {"O-07", "P-01"})
+
+    def test_cli_output_carries_downgraded_severity(self):
+        main = dict(fixture_json("main_pass.json"), img_total=10, img_meaningful_alt=6)
+        tmp = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8")
+        json.dump(main, tmp, ensure_ascii=False)
+        tmp.close()
+        self.addCleanup(os.unlink, tmp.name)
+        args = ("--parse", tmp.name) + BASE_ARGS[2:]
+        _, out, _ = run_cli(*args)
+        row = next(r for r in json.loads(out)["items"] if r["id"] == "O-07")
+        self.assertEqual((row["verdict"], row["severity"]), ("FAIL", "주의"))
+        _, out, _ = run_cli(*BASE_ARGS)
+        row = next(r for r in json.loads(out)["items"] if r["id"] == "O-07")
+        self.assertEqual((row["verdict"], row["severity"]), ("PASS", "심각"))
 
 
 def rows_for(verdicts, local=True):
@@ -529,6 +624,13 @@ class ParseExtractTest(unittest.TestCase):
                  "maximum-scale=0.5": False, "user-scalable=0": False, "width=device-width, initial-scale=1": False}
         for content, want in cases.items():
             self.assertEqual(self._vp(content), want, content)
+
+    def test_avif_references(self):
+        # P-01은 WebP(또는 AVIF)를 같은 자격으로 본다. 확장자는 대소문자를 가리지 않는다.
+        r = P.extract('<img src="a.avif"><picture><source srcset="B.AVIF 2x" type="image/avif"></picture>')
+        self.assertEqual((r["avif_references"], r["webp_references"]), (2, 0))
+        r = P.extract('<img src="a.webp"><img src="b.png">')
+        self.assertEqual((r["avif_references"], r["webp_references"]), (0, 1))
 
     def _alt(self, img):
         r = P.extract(img)

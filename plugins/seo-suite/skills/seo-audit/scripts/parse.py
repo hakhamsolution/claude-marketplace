@@ -96,6 +96,7 @@ def extract(html: str) -> dict:
     r["img_lazy"] = sum(1 for i in imgs if re.search(r'loading=["\']lazy', i, re.I))
     r["img_srcset"] = sum(1 for i in imgs if "srcset" in i.lower())
     r["webp_references"] = html.lower().count(".webp")
+    r["avif_references"] = html.lower().count(".avif")  # P-01 PASS는 "WebP(또는 AVIF)"
 
     # --- 리소스 ---
     r["css_files"] = len(re.findall(r"<link[^>]*stylesheet", html, re.I))
